@@ -403,7 +403,7 @@
             <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
             <span id="wibClockText" class="tabular-nums">--:-- WIB</span>
             <span class="text-slate-300">|</span>
-            <span id="syncStatusText" class="text-emerald-700">Auto-Sync</span>
+            <span id="syncStatusText" class="inline-flex items-center justify-center text-emerald-600" title="Tersinkron"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992V4.356M2.985 19.644v-4.992h4.992m0 0l-3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182"/></svg></span>
           </button>
           <button onclick="toggleTheme()" class="md:hidden w-9 h-9 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-sm shadow-sm" title="Ganti Tema">
             <span id="themeIconMobile">🌙</span>
@@ -897,7 +897,13 @@ let _gasSaveTimer = null;
 
 function setSyncPill(text) {
   const el = document.getElementById('syncStatusText');
-  if (el) el.textContent = text;
+  if (!el) return;
+  const t = String(text || '').toLowerCase();
+  const isBusy = t.includes('menyimpan') || t.includes('menyinkron');
+  const isErr = t.includes('gagal') || t.includes('offline');
+  el.title = text || 'Tersinkron';
+  el.className = 'inline-flex items-center justify-center ' + (isErr ? 'text-rose-500' : (isBusy ? 'text-amber-500' : 'text-emerald-600'));
+  el.innerHTML = `<svg class="w-4 h-4 ${isBusy ? 'animate-spin' : ''}" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992V4.356M2.985 19.644v-4.992h4.992m0 0l-3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182"/></svg>`;
 }
 
 function saveState(skipRemote) {
@@ -1552,7 +1558,7 @@ function renderShell() {
   av.textContent = currentUser.name.charAt(0).toUpperCase();
   av.style.backgroundColor = currentUser.color || '#4338CA';
 
-  const dateText = new Date().toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ' • WIB';
+  const dateText = new Date().toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   document.getElementById('currentDateText').textContent = dateText;
 
   const navItems = getNavItems();
