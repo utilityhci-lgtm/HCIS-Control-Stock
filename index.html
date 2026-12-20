@@ -1046,10 +1046,12 @@ function finishLoginSuccess(user, opts = {}) {
   document.getElementById('appShell').classList.remove('hidden');
   renderShell();
   window._auditLockNoticeShown = false;
+  window._auditLockNoticeShownStatus = '';
   if (!opts.silent) {
     showToast(`Selamat datang, ${user.name}!`, 'success');
   }
-  if (isStockLocked()) {
+  const _ls = getStockLockStatus();
+  if (_ls === 'LOCKED' || _ls === 'SCHEDULED') {
     setTimeout(() => window.showAuditLockNoticeModal(true), 120);
   }
 }
@@ -1094,7 +1096,8 @@ document.getElementById('loginForm').addEventListener('submit', (e) => {
           }
           setSyncPill('Tersinkron');
           if (canSafeAutoRender()) renderShell();
-          if (isStockLocked() && !window._auditLockNoticeShown) {
+          const _lsLive = getStockLockStatus();
+          if ((_lsLive === 'LOCKED' || _lsLive === 'SCHEDULED') && window._auditLockNoticeShownStatus !== _lsLive) {
             setTimeout(() => window.showAuditLockNoticeModal(false), 150);
           }
         }
@@ -1314,22 +1317,23 @@ function renderLockBannerHTML() {
       </div>
     `;
   }
-  if (lockStatus === 'SCHEDULED' && isAdmin) {
+  if (lockStatus === 'SCHEDULED') {
     const startStr = formatLockDateID(state.settings.lockStartDate);
     const endStr = state.settings.lockEndDate ? formatLockDateID(state.settings.lockEndDate) : '-';
     const reason = escapeHtml(state.settings.lockReason || 'Audit stok terjadwal');
+    const lockedBy = escapeHtml(state.settings.lockedBy || 'Admin Utility');
     return `
       <div id="globalStockLockBanner" class="mb-4 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
         <div class="flex items-start gap-2.5 min-w-0">
           <div class="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 mt-0.5 text-sm">🗓️</div>
           <div class="min-w-0">
-            <div class="text-xs sm:text-sm font-extrabold text-amber-900">Jadwal Kunci Stok (Mode Audit) Akan Aktif</div>
-            <div class="text-[11px] text-amber-800 mt-0.5">
-              Periode: <strong>${escapeHtml(startStr)} s/d ${escapeHtml(endStr)}</strong> • Alasan: ${reason}. Transaksi saat ini masih terbuka.
+            <div class="text-xs sm:text-sm font-extrabold text-amber-900">Pemberitahuan: Jadwal Kunci Stok (Audit) Akan Berlaku</div>
+            <div class="text-[11px] text-amber-800 mt-0.5 leading-snug">
+              Periode: <strong>${escapeHtml(startStr)} s/d ${escapeHtml(endStr)}</strong> • Alasan: ${reason} • Oleh: ${lockedBy}. Harap selesaikan pengajuan bon sebelum tanggal mulai; selama periode audit semua transaksi akan dibekukan sementara.
             </div>
           </div>
         </div>
-        <button type="button" onclick="openLockSettings()" class="self-start sm:self-center shrink-0 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold transition">Atur Jadwal</button>
+        ${isAdmin ? `<button type="button" onclick="openLockSettings()" class="self-start sm:self-center shrink-0 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold transition">Atur Jadwal</button>` : ''}
       </div>
     `;
   }
@@ -1337,10 +1341,14 @@ function renderLockBannerHTML() {
 }
 
 window.showAuditLockNoticeModal = function(force) {
-  if (!currentUser || !isStockLocked()) return;
-  if (!force && window._auditLockNoticeShown) return;
+  if (!currentUser) return;
+  const lockStatus = getStockLockStatus();
+  if (lockStatus !== 'LOCKED' && lockStatus !== 'SCHEDULED') return;
+  if (!force && window._auditLockNoticeShownStatus === lockStatus) return;
+  window._auditLockNoticeShownStatus = lockStatus;
   window._auditLockNoticeShown = true;
 
+  const isScheduled = lockStatus === 'SCHEDULED';
   const isAdmin = currentUser.role === 'ADMIN';
   const startStr = state.settings.lockStartDate ? formatLockDateID(state.settings.lockStartDate) : '';
   const endStr = state.settings.lockEndDate ? formatLockDateID(state.settings.lockEndDate) : '';
@@ -1362,14 +1370,18 @@ window.showAuditLockNoticeModal = function(force) {
   const bodyEl = document.getElementById('actionModalBody');
   if (!titleEl || !bodyEl) return;
 
-  titleEl.textContent = '🔒 Sistem Sedang Dikunci (Mode Audit)';
+  titleEl.textContent = isScheduled
+    ? '🗓️ Pemberitahuan: Jadwal Kunci Stok (Audit)'
+    : '🔒 Sistem Sedang Dikunci (Mode Audit)';
   bodyEl.innerHTML = `
     <div class="space-y-4">
-      <div class="rounded-2xl bg-rose-50 border border-rose-200 p-4 flex items-start gap-3">
-        <div class="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 text-lg">🔒</div>
-        <div class="text-xs text-rose-900 leading-relaxed">
-          <p class="font-extrabold text-sm text-rose-800 mb-1">Pemberitahuan Penting untuk Semua User</p>
-          <p>Sistem sedang <strong>dikunci karena proses audit</strong>. Seluruh fitur transaksi (pengajuan bon, approval, tambah barang, dan perubahan supplier) <strong>dibekukan sementara</strong> selama tenggang waktu audit (${autoText}) atau sampai <strong>Admin membuka kunci secara manual di menu Pengaturan</strong>.</p>
+      <div class="rounded-2xl ${isScheduled ? 'bg-amber-50 border-amber-200' : 'bg-rose-50 border-rose-200'} border p-4 flex items-start gap-3">
+        <div class="w-10 h-10 rounded-xl ${isScheduled ? 'bg-amber-500' : 'bg-rose-600'} text-white flex items-center justify-center shrink-0 text-lg">${isScheduled ? '🗓️' : '🔒'}</div>
+        <div class="text-xs ${isScheduled ? 'text-amber-900' : 'text-rose-900'} leading-relaxed">
+          <p class="font-extrabold text-sm ${isScheduled ? 'text-amber-800' : 'text-rose-800'} mb-1">Pemberitahuan Penting untuk Semua User</p>
+          ${isScheduled
+            ? `<p>Admin telah menjadwalkan <strong>penguncian sistem stok untuk audit</strong> pada periode <strong>${escapeHtml(periodText)}</strong>. Saat ini transaksi <strong>masih terbuka</strong> — harap selesaikan pengajuan bon sebelum tanggal mulai. Selama masa audit, seluruh fitur transaksi akan dibekukan (${autoText}) atau sampai <strong>Admin membuka kunci secara manual di menu Pengaturan</strong>.</p>`
+            : `<p>Sistem sedang <strong>dikunci karena proses audit</strong>. Seluruh fitur transaksi (pengajuan bon, approval, tambah barang, dan perubahan supplier) <strong>dibekukan sementara</strong> selama tenggang waktu audit (${autoText}) atau sampai <strong>Admin membuka kunci secara manual di menu Pengaturan</strong>.</p>`}
         </div>
       </div>
 
