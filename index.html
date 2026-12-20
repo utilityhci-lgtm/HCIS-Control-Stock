@@ -607,6 +607,8 @@ function getDefaultState() {
       bonPrefix: 'KB',
       footerNote: 'Dokumen ini diterbitkan secara elektronik setelah persetujuan Admin dan sah sebagai bukti audit stok.',
       stockLocked: false,
+      lockStartDate: '',
+      lockEndDate: '',
       lockReason: '',
       lockedBy: '',
       lockedAt: ''
@@ -1042,8 +1044,12 @@ function finishLoginSuccess(user, opts = {}) {
   document.getElementById('loginScreen').classList.add('hidden');
   document.getElementById('appShell').classList.remove('hidden');
   renderShell();
+  window._auditLockNoticeShown = false;
   if (!opts.silent) {
     showToast(`Selamat datang, ${user.name}!`, 'success');
+  }
+  if (isStockLocked()) {
+    setTimeout(() => window.showAuditLockNoticeModal(true), 120);
   }
 }
 
@@ -1087,6 +1093,9 @@ document.getElementById('loginForm').addEventListener('submit', (e) => {
           }
           setSyncPill('Tersinkron');
           if (canSafeAutoRender()) renderShell();
+          if (isStockLocked() && !window._auditLockNoticeShown) {
+            setTimeout(() => window.showAuditLockNoticeModal(false), 150);
+          }
         }
       };
       if (isGAS()) {
@@ -1214,36 +1223,165 @@ window.openTab = function(tabId) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 };
 
-// LOCK STOK SYSTEM (MODE AUDIT) HELPERS
+// LOCK STOK SYSTEM (MODE AUDIT) HELPERS — Date Range + Auto-Unlock + Manual Unlock
+function formatLockDateID(iso) {
+  if (!iso || typeof iso !== 'string' || iso.length < 10) return '-';
+  try {
+    const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.toLocaleDateString('id-ID', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
+  } catch (e) {
+    return iso;
+  }
+}
+
+function getStockLockStatus() {
+  const s = (state && state.settings) ? state.settings : {};
+  const flag = s.stockLocked === true || String(s.stockLocked).toLowerCase() === 'true';
+  if (!flag) return 'UNLOCKED';
+  const start = (s.lockStartDate || '').trim().slice(0, 10);
+  const end = (s.lockEndDate || '').trim().slice(0, 10);
+  const today = todayISO();
+  if (end && today > end) {
+    return 'EXPIRED';
+  }
+  if (start && today < start) {
+    return 'SCHEDULED';
+  }
+  return 'LOCKED';
+}
+
+function checkAutoUnlockIfExpired() {
+  if (getStockLockStatus() !== 'EXPIRED') return false;
+  const oldEnd = state.settings.lockEndDate || '-';
+  state.settings.stockLocked = false;
+  state.settings.lockStartDate = '';
+  state.settings.lockEndDate = '';
+  state.settings.lockReason = '';
+  state.settings.lockedBy = '';
+  state.settings.lockedAt = '';
+  if (currentUser && currentUser.role === 'ADMIN') {
+    addAudit('AUTO_UNLOCK_STOCK', `Kunci stok terbuka otomatis karena periode audit (s/d ${oldEnd}) telah terlewati.`);
+    saveState();
+  }
+  return true;
+}
+
 function isStockLocked() {
-  const v = state && state.settings ? state.settings.stockLocked : false;
-  return v === true || String(v).toLowerCase() === 'true';
+  return getStockLockStatus() === 'LOCKED';
 }
 
 function renderLockBannerHTML() {
-  if (!isStockLocked()) return '';
+  const lockStatus = getStockLockStatus();
   const isAdmin = currentUser && currentUser.role === 'ADMIN';
-  const reason = escapeHtml(state.settings.lockReason || 'Proses audit stok sedang berlangsung.');
-  const lockedBy = escapeHtml(state.settings.lockedBy || 'Admin Utility');
-  const lockedAt = escapeHtml(state.settings.lockedAt || '-');
-  return `
-    <div id="globalStockLockBanner" class="mb-4 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
-      <div class="flex items-start gap-2.5 min-w-0">
-        <div class="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 mt-0.5 text-sm">🔒</div>
-        <div class="min-w-0">
-          <div class="text-xs sm:text-sm font-extrabold text-rose-800">Sistem Stok Sedang Dikunci (Mode Audit)</div>
-          <div class="text-[11px] text-rose-700 mt-0.5 leading-snug">
-            Transaksi bon, approval, dan perubahan stok dinonaktifkan sementara sampai audit selesai. Arsip Kartu Bon tetap bisa dilihat & dicetak.
-          </div>
-          <div class="text-[10px] font-semibold text-rose-600 mt-1">
-            Alasan: ${reason} • Dikunci oleh: ${lockedBy} (${lockedAt})
+  if (lockStatus === 'LOCKED') {
+    const reason = escapeHtml(state.settings.lockReason || 'Proses audit stok sedang berlangsung.');
+    const lockedBy = escapeHtml(state.settings.lockedBy || 'Admin Utility');
+    const lockedAt = escapeHtml(state.settings.lockedAt || '-');
+    const startStr = state.settings.lockStartDate ? formatLockDateID(state.settings.lockStartDate) : '';
+    const endStr = state.settings.lockEndDate ? formatLockDateID(state.settings.lockEndDate) : '';
+    const periodText = (startStr && endStr)
+      ? `${startStr} s/d ${endStr} (terbuka otomatis setelah ${endStr} terlewati)`
+      : (endStr ? `s/d ${endStr} (terbuka otomatis setelah tanggal terlewati)` : 'Manual (sampai dibuka Admin)');
+    return `
+      <div id="globalStockLockBanner" class="mb-4 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
+        <div class="flex items-start gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 mt-0.5 text-sm">🔒</div>
+          <div class="min-w-0">
+            <div class="text-xs sm:text-sm font-extrabold text-rose-800">Sistem Stok Sedang Dikunci (Mode Audit)</div>
+            <div class="text-[11px] text-rose-700 mt-0.5 leading-snug">
+              Transaksi bon, approval, dan perubahan stok dinonaktifkan sementara selama masa audit. Arsip Kartu Bon tetap bisa dilihat & dicetak.
+            </div>
+            <div class="text-[10px] font-semibold text-rose-600 mt-1">
+              Periode: ${escapeHtml(periodText)} • Alasan: ${reason} • Oleh: ${lockedBy} (${lockedAt})
+            </div>
           </div>
         </div>
+        ${isAdmin ? `<button type="button" onclick="openLockSettings()" class="self-start sm:self-center shrink-0 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold transition">Kelola Kunci</button>` : ''}
       </div>
-      ${isAdmin ? `<button type="button" onclick="openLockSettings()" class="self-start sm:self-center shrink-0 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold transition">Kelola Kunci</button>` : ''}
+    `;
+  }
+  if (lockStatus === 'SCHEDULED' && isAdmin) {
+    const startStr = formatLockDateID(state.settings.lockStartDate);
+    const endStr = state.settings.lockEndDate ? formatLockDateID(state.settings.lockEndDate) : '-';
+    const reason = escapeHtml(state.settings.lockReason || 'Audit stok terjadwal');
+    return `
+      <div id="globalStockLockBanner" class="mb-4 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
+        <div class="flex items-start gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 mt-0.5 text-sm">🗓️</div>
+          <div class="min-w-0">
+            <div class="text-xs sm:text-sm font-extrabold text-amber-900">Jadwal Kunci Stok (Mode Audit) Akan Aktif</div>
+            <div class="text-[11px] text-amber-800 mt-0.5">
+              Periode: <strong>${escapeHtml(startStr)} s/d ${escapeHtml(endStr)}</strong> • Alasan: ${reason}. Transaksi saat ini masih terbuka.
+            </div>
+          </div>
+        </div>
+        <button type="button" onclick="openLockSettings()" class="self-start sm:self-center shrink-0 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold transition">Atur Jadwal</button>
+      </div>
+    `;
+  }
+  return '';
+}
+
+window.showAuditLockNoticeModal = function(force) {
+  if (!currentUser || !isStockLocked()) return;
+  if (!force && window._auditLockNoticeShown) return;
+  window._auditLockNoticeShown = true;
+
+  const isAdmin = currentUser.role === 'ADMIN';
+  const startStr = state.settings.lockStartDate ? formatLockDateID(state.settings.lockStartDate) : '';
+  const endStr = state.settings.lockEndDate ? formatLockDateID(state.settings.lockEndDate) : '';
+  const periodText = (startStr && endStr)
+    ? `${startStr} s/d ${endStr}`
+    : (endStr ? `s/d ${endStr}` : 'Sampai dibuka manual oleh Admin');
+  const autoText = endStr
+    ? `otomatis terbuka setelah tanggal ${escapeHtml(endStr)} terlewati`
+    : 'mengikuti jadwal yang ditetapkan';
+  const reason = escapeHtml(state.settings.lockReason || 'Proses audit stok sedang berlangsung.');
+  const lockedBy = escapeHtml(state.settings.lockedBy || 'Admin Utility');
+
+  const titleEl = document.getElementById('actionModalTitle');
+  const bodyEl = document.getElementById('actionModalBody');
+  if (!titleEl || !bodyEl) return;
+
+  titleEl.textContent = '🔒 Sistem Sedang Dikunci (Mode Audit)';
+  bodyEl.innerHTML = `
+    <div class="space-y-4">
+      <div class="rounded-2xl bg-rose-50 border border-rose-200 p-4 flex items-start gap-3">
+        <div class="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 text-lg">🔒</div>
+        <div class="text-xs text-rose-900 leading-relaxed">
+          <p class="font-extrabold text-sm text-rose-800 mb-1">Pemberitahuan Penting untuk Semua User</p>
+          <p>Sistem sedang <strong>dikunci karena proses audit</strong>. Seluruh fitur transaksi (pengajuan bon, approval, tambah barang, dan perubahan supplier) <strong>dibekukan sementara</strong> selama tenggang waktu audit (${autoText}) atau sampai <strong>Admin membuka kunci secara manual di menu Pengaturan</strong>.</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-slate-50 border border-slate-200/80 rounded-2xl p-3.5">
+        <div>
+          <span class="text-slate-400 font-semibold block">Periode Kunci Audit</span>
+          <strong class="text-rose-700">${escapeHtml(periodText)}</strong>
+        </div>
+        <div>
+          <span class="text-slate-400 font-semibold block">Dikunci Oleh</span>
+          <strong class="text-ink">${lockedBy}</strong>
+        </div>
+        <div class="sm:col-span-2">
+          <span class="text-slate-400 font-semibold block">Alasan Audit</span>
+          <strong class="text-ink">${reason}</strong>
+        </div>
+      </div>
+
+      <p class="text-[11px] text-slate-500">
+        Anda tetap dapat melihat informasi stok${isAdmin ? ' dan membuka/mencetak arsip Kartu Bon untuk keperluan pemeriksaan audit.' : '.'}
+      </p>
+
+      <div class="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-1">
+        ${isAdmin ? `<button type="button" onclick="closeModal('actionModal'); openLockSettings();" class="px-4 py-2.5 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-extrabold transition">Kelola Pengaturan Kunci</button>` : ''}
+        <button type="button" onclick="closeModal('actionModal')" class="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold transition">Mengerti</button>
+      </div>
     </div>
   `;
-}
+  openModal('actionModal');
+};
 
 window.openLockSettings = function() {
   if (!currentUser || currentUser.role !== 'ADMIN') return;
@@ -1263,15 +1401,37 @@ window.lockStockSystem = function() {
     showToast('Hanya Admin yang dapat mengunci sistem stok.', 'error');
     return;
   }
+  const startEl = document.getElementById('lockStartDateInput');
+  const endEl = document.getElementById('lockEndDateInput');
   const reasonEl = document.getElementById('lockReasonInput');
+  const startDate = startEl ? startEl.value.trim() : todayISO();
+  const endDate = endEl ? endEl.value.trim() : '';
   const reason = (reasonEl ? reasonEl.value.trim() : '') || 'Audit stok sedang berlangsung';
+
+  if (!startDate || !endDate) {
+    showToast('Pilih tanggal mulai dan tanggal sampai penguncian stok.', 'warning');
+    return;
+  }
+  if (endDate < startDate) {
+    showToast('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.', 'error');
+    return;
+  }
+
   state.settings.stockLocked = true;
+  state.settings.lockStartDate = startDate;
+  state.settings.lockEndDate = endDate;
   state.settings.lockReason = reason;
   state.settings.lockedBy = currentUser.name || 'Admin Utility';
   state.settings.lockedAt = nowReadable();
-  addAudit('LOCK_STOCK', `Mengunci sistem stok (Mode Audit): ${reason}`);
+
+  const statusAfter = getStockLockStatus();
+  addAudit('LOCK_STOCK', `Mengatur kunci stok (${startDate} s/d ${endDate}): ${reason}`);
   saveState();
-  showToast('Sistem stok berhasil dikunci untuk audit.', 'warning');
+  if (statusAfter === 'SCHEDULED') {
+    showToast(`Jadwal kunci stok disimpan (${formatLockDateID(startDate)} s/d ${formatLockDateID(endDate)}).`, 'info');
+  } else {
+    showToast(`Sistem stok dikunci (${formatLockDateID(startDate)} s/d ${formatLockDateID(endDate)}).`, 'warning');
+  }
   renderShell();
 };
 
@@ -1280,18 +1440,23 @@ window.unlockStockSystem = function() {
     showToast('Hanya Admin yang dapat membuka kunci sistem stok.', 'error');
     return;
   }
-  const cb = document.getElementById('confirmAuditDoneCheckbox');
-  if (!cb || !cb.checked) {
-    showToast('Centang konfirmasi bahwa audit sudah selesai sebelum membuka kunci.', 'warning');
-    return;
+  const lockStatus = getStockLockStatus();
+  if (lockStatus === 'LOCKED') {
+    const cb = document.getElementById('confirmAuditDoneCheckbox');
+    if (!cb || !cb.checked) {
+      showToast('Centang konfirmasi bahwa audit sudah selesai sebelum membuka kunci manual.', 'warning');
+      return;
+    }
   }
   state.settings.stockLocked = false;
+  state.settings.lockStartDate = '';
+  state.settings.lockEndDate = '';
   state.settings.lockReason = '';
   state.settings.lockedBy = '';
   state.settings.lockedAt = '';
-  addAudit('UNLOCK_STOCK', 'Audit selesai — sistem stok dibuka kembali oleh Admin.');
+  addAudit('UNLOCK_STOCK', lockStatus === 'SCHEDULED' ? 'Membatalkan jadwal kunci stok.' : 'Kunci stok dibuka manual oleh Admin (audit selesai).');
   saveState();
-  showToast('Kunci stok dibuka! Semua transaksi aktif kembali.', 'success');
+  showToast(lockStatus === 'SCHEDULED' ? 'Jadwal kunci stok dibatalkan.' : 'Kunci stok dibuka manual! Semua transaksi aktif kembali.', 'success');
   renderShell();
 };
 
@@ -1354,10 +1519,12 @@ function renderShell() {
   else if (activeTab === 'kartu-bon') renderKartuBon(main);
   else if (activeTab === 'admin-panel') renderAdminPanel(main);
 
-  if (isStockLocked()) {
+  checkAutoUnlockIfExpired();
+  const _bannerHTML = renderLockBannerHTML();
+  if (_bannerHTML) {
     const oldBanner = document.getElementById('globalStockLockBanner');
     if (oldBanner) oldBanner.remove();
-    main.insertAdjacentHTML('afterbegin', renderLockBannerHTML());
+    main.insertAdjacentHTML('afterbegin', _bannerHTML);
   }
 }
 
@@ -1507,10 +1674,18 @@ function renderDashboard(el) {
             <div class="text-[10px] font-bold uppercase text-indigo-700">Bon Terbit</div>
             <div class="text-lg font-extrabold text-indigo-700 tabular-nums leading-tight">${approvedBons.length}</div>
           </div>
-          ${isAdmin ? `<button type="button" onclick="openLockSettings()" class="flex flex-col items-center justify-center px-3 py-2.5 rounded-2xl border transition text-center ${isStockLocked() ? 'bg-rose-600 border-rose-600 text-white hover:bg-rose-700' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'}">
-            <span class="text-[10px] font-bold uppercase opacity-85">${isStockLocked() ? 'Audit' : 'Stok'}</span>
-            <span class="text-xs font-extrabold leading-tight">${isStockLocked() ? '🔒 Terkunci' : '🔓 Terbuka'}</span>
-          </button>` : ''}
+          ${isAdmin ? (() => {
+            const ls = getStockLockStatus();
+            const cls = ls === 'LOCKED'
+              ? 'bg-rose-600 border-rose-600 text-white hover:bg-rose-700'
+              : (ls === 'SCHEDULED' ? 'bg-amber-500 border-amber-500 text-white hover:bg-amber-600' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100');
+            const lblTop = ls === 'LOCKED' ? 'Audit' : (ls === 'SCHEDULED' ? 'Jadwal' : 'Stok');
+            const lblMain = ls === 'LOCKED' ? '🔒 Terkunci' : (ls === 'SCHEDULED' ? '🗓️ Terjadwal' : '🔓 Terbuka');
+            return `<button type="button" onclick="openLockSettings()" class="flex flex-col items-center justify-center px-3 py-2.5 rounded-2xl border transition text-center ${cls}">
+              <span class="text-[10px] font-bold uppercase opacity-85">${lblTop}</span>
+              <span class="text-xs font-extrabold leading-tight">${lblMain}</span>
+            </button>`;
+          })() : ''}
           ${isAdmin ? `<button type="button" onclick="openTab('statistik')" class="hidden sm:flex flex-col items-center justify-center px-3.5 py-2.5 rounded-2xl bg-slate-900 text-white hover:bg-indigo-700 transition text-center">
             <span class="text-[10px] font-bold uppercase opacity-80">Statistik</span>
             <span class="text-sm font-extrabold leading-tight">${matrixYear} →</span>
@@ -2509,48 +2684,94 @@ function renderAdminPanel(el) {
   } else {
     sub.innerHTML = `
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-      <div class="lg:col-span-2 rounded-3xl p-5 sm:p-6 border shadow-card ${isStockLocked() ? 'bg-rose-50/80 border-rose-300' : 'bg-white border-slate-200/75'}">
+      ${(() => {
+        const ls = getStockLockStatus();
+        const isLocked = ls === 'LOCKED';
+        const isScheduled = ls === 'SCHEDULED';
+        const cardCls = isLocked ? 'bg-rose-50/80 border-rose-300' : (isScheduled ? 'bg-amber-50/80 border-amber-300' : 'bg-white border-slate-200/75');
+        const iconBg = isLocked ? 'bg-rose-600' : (isScheduled ? 'bg-amber-500' : 'bg-emerald-600');
+        const iconTxt = isLocked ? '🔒' : (isScheduled ? '🗓️' : '🔓');
+        const badgeCls = isLocked ? 'bg-rose-600 text-white' : (isScheduled ? 'bg-amber-500 text-white' : 'bg-emerald-100 text-emerald-700');
+        const badgeTxt = isLocked ? 'TERKUNCI (MODE AUDIT)' : (isScheduled ? 'TERJADWAL' : 'AKTIF (TERBUKA)');
+        const startVal = state.settings.lockStartDate || todayISO();
+        const endVal = state.settings.lockEndDate || todayISO();
+        const startDisp = formatLockDateID(state.settings.lockStartDate);
+        const endDisp = formatLockDateID(state.settings.lockEndDate);
+
+        return `
+      <div class="lg:col-span-2 rounded-3xl p-5 sm:p-6 border shadow-card ${cardCls}">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
           <div class="flex items-center gap-2.5">
-            <div class="w-10 h-10 rounded-2xl flex items-center justify-center text-white text-base shrink-0 ${isStockLocked() ? 'bg-rose-600' : 'bg-emerald-600'}">
-              ${isStockLocked() ? '🔒' : '🔓'}
+            <div class="w-10 h-10 rounded-2xl flex items-center justify-center text-white text-base shrink-0 ${iconBg}">
+              ${iconTxt}
             </div>
             <div>
               <h3 class="text-base font-extrabold text-ink">Lock Stok System (Mode Audit)</h3>
-              <p class="text-xs text-slate-500">Kunci seluruh transaksi bon & perubahan stok selama audit berlangsung (akses khusus Admin).</p>
+              <p class="text-xs text-slate-500">Atur rentang tanggal kunci audit. Terbuka otomatis setelah tanggal selesai terlewati, atau buka manual oleh Admin.</p>
             </div>
           </div>
-          <span class="self-start sm:self-center px-3 py-1 rounded-full text-[11px] font-extrabold ${isStockLocked() ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-700'}">
-            ${isStockLocked() ? 'TERKUNCI (MODE AUDIT)' : 'AKTIF (TERBUKA)'}
+          <span class="self-start sm:self-center px-3 py-1 rounded-full text-[11px] font-extrabold ${badgeCls}">
+            ${badgeTxt}
           </span>
         </div>
 
-        ${isStockLocked() ? `
+        ${isLocked ? `
           <div class="rounded-2xl bg-white border border-rose-200 p-4 space-y-3">
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <div><span class="text-slate-400 font-semibold block">Dikunci Oleh</span><strong class="text-ink">${escapeHtml(state.settings.lockedBy || 'Admin Utility')}</strong></div>
-              <div><span class="text-slate-400 font-semibold block">Waktu Kunci</span><strong class="text-ink">${escapeHtml(state.settings.lockedAt || '-')}</strong></div>
-              <div><span class="text-slate-400 font-semibold block">Alasan Audit</span><strong class="text-rose-700">${escapeHtml(state.settings.lockReason || 'Audit stok')}</strong></div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div><span class="text-slate-400 font-semibold block">Periode Kunci</span><strong class="text-rose-700">${escapeHtml(startDisp)} s/d ${escapeHtml(endDisp)}</strong></div>
+              <div><span class="text-slate-400 font-semibold block">Dikunci Oleh</span><strong class="text-ink">${escapeHtml(state.settings.lockedBy || 'Admin Utility')}</strong> (${escapeHtml(state.settings.lockedAt || '-')})</div>
+              <div><span class="text-slate-400 font-semibold block">Alasan Audit</span><strong class="text-ink">${escapeHtml(state.settings.lockReason || 'Audit stok')}</strong></div>
+            </div>
+            <div class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2">
+              Sistem akan <strong>terbuka otomatis</strong> setelah tanggal <strong>${escapeHtml(endDisp)}</strong> terlewati (mulai H+1 WIB).
             </div>
             <label class="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 cursor-pointer">
               <input id="confirmAuditDoneCheckbox" type="checkbox" onchange="toggleUnlockBtnState()" class="w-4 h-4 mt-0.5 accent-emerald-600 rounded shrink-0">
-              <span class="text-xs font-bold text-rose-900 leading-snug">Saya menyatakan audit sudah selesai dan stok siap dibuka kembali.</span>
+              <span class="text-xs font-bold text-rose-900 leading-snug">Buka akses manual: Saya menyatakan audit sudah selesai dan stok siap dibuka kembali.</span>
             </label>
             <div class="flex justify-end">
               <button id="btnUnlockStock" type="button" onclick="unlockStockSystem()" disabled class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-extrabold transition">
-                🔓 Buka Kunci Stok
+                🔓 Buka Akses Manual
+              </button>
+            </div>
+          </div>
+        ` : (isScheduled ? `
+          <div class="rounded-2xl bg-white border border-amber-200 p-4 space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div><span class="text-slate-400 font-semibold block">Jadwal Kunci</span><strong class="text-amber-700">${escapeHtml(startDisp)} s/d ${escapeHtml(endDisp)}</strong></div>
+              <div><span class="text-slate-400 font-semibold block">Dijadwalkan Oleh</span><strong class="text-ink">${escapeHtml(state.settings.lockedBy || 'Admin Utility')}</strong></div>
+              <div><span class="text-slate-400 font-semibold block">Alasan Audit</span><strong class="text-ink">${escapeHtml(state.settings.lockReason || 'Audit stok')}</strong></div>
+            </div>
+            <div class="flex justify-end">
+              <button type="button" onclick="unlockStockSystem()" class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold transition">
+                Batalkan Jadwal Kunci
               </button>
             </div>
           </div>
         ` : `
-          <div class="flex flex-col sm:flex-row gap-2.5 pt-1">
-            <input id="lockReasonInput" type="text" placeholder="Alasan penguncian (contoh: Stock Opname / Audit Triwulan IV)" class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-rose-400">
-            <button type="button" onclick="lockStockSystem()" class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shrink-0 transition">
-              🔒 Kunci Stok System
-            </button>
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1 items-end">
+            <div class="sm:col-span-3">
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">Dari Tanggal *</label>
+              <input id="lockStartDateInput" type="date" value="${escapeHtml(startVal)}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold outline-none focus:border-rose-400">
+            </div>
+            <div class="sm:col-span-3">
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">Sampai Tanggal *</label>
+              <input id="lockEndDateInput" type="date" value="${escapeHtml(endVal)}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold outline-none focus:border-rose-400">
+            </div>
+            <div class="sm:col-span-4">
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">Alasan Audit</label>
+              <input id="lockReasonInput" type="text" placeholder="Contoh: Stock Opname / Audit Q4" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs outline-none focus:border-rose-400">
+            </div>
+            <div class="sm:col-span-2">
+              <button type="button" onclick="lockStockSystem()" class="w-full px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shrink-0 transition">
+                🔒 Kunci Stok
+              </button>
+            </div>
           </div>
-        `}
-      </div>
+          <p class="text-[11px] text-slate-400 mt-2">Sistem terkunci otomatis selama rentang tanggal tersebut dan terbuka otomatis pada H+1 setelah tanggal selesai terlewati.</p>
+        `)}
+      </div>`;
+      })()}
       <div class="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/75 shadow-card">
         <h3 class="text-base font-extrabold text-ink mb-4">Pengaturan Kop Dokumen Kartu Bon</h3>
         <form id="settingsForm" class="space-y-3.5">
