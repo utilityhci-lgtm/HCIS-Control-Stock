@@ -430,6 +430,73 @@
 <script>
 const STORAGE_KEY = 'hci_stock_utility_v6';
 const SESSION_KEY = 'hci_stock_utility_session_v1';
+const AUTH_CACHE_KEY = 'hci_stock_utility_auth_cache_v1';
+
+function hashPass(str) {
+  let h = 2166136261;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function getAuthCache() {
+  try {
+    const raw = localStorage.getItem(AUTH_CACHE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) { return {}; }
+}
+
+function saveAuthCache(user, plainPassword) {
+  try {
+    if (!user || !user.username) return;
+    const cache = getAuthCache();
+    cache[String(user.username).trim().toLowerCase()] = {
+      user,
+      passHash: hashPass(plainPassword),
+      savedAt: Date.now()
+    };
+    localStorage.setItem(AUTH_CACHE_KEY, JSON.stringify(cache));
+  } catch (e) {}
+}
+
+function findInstantUser(username, plainPassword) {
+  const uLow = String(username || '').trim().toLowerCase();
+  const pHash = hashPass(plainPassword);
+  // 1) Cek cache akun yang pernah berhasil login di perangkat ini
+  const cache = getAuthCache();
+  if (cache[uLow] && cache[uLow].passHash === pHash && cache[uLow].user) {
+    // Pastikan status aktif terbaru dari state.users jika ada
+    const live = Array.isArray(state.users)
+      ? state.users.find(x => String(x.username || '').trim().toLowerCase() === uLow)
+      : null;
+    if (live && live.active === false) return { blocked: true };
+    return { user: live ? Object.assign({}, cache[uLow].user, live) : cache[uLow].user };
+  }
+  // 2) Cek daftar akun bawaan (karena getAllData tidak menyertakan password)
+  const defUsers = (typeof getDefaultState === 'function' ? getDefaultState().users : []) || [];
+  const stateUsers = Array.isArray(state.users) ? state.users : [];
+  const matched = stateUsers.find(x => String(x.username || '').trim().toLowerCase() === uLow && x.password && String(x.password) === String(plainPassword))
+    || defUsers.find(x => String(x.username || '').trim().toLowerCase() === uLow && String(x.password) === String(plainPassword));
+  if (matched) {
+    const live = stateUsers.find(x => String(x.username || '').trim().toLowerCase() === uLow);
+    if (live && live.active === false) return { blocked: true };
+    const safeUser = {
+      id: matched.id,
+      username: matched.username,
+      name: live ? live.name : matched.name,
+      role: live ? live.role : matched.role,
+      division: live ? (live.division || 'Utility Dept') : (matched.division || 'Utility Dept'),
+      active: live ? (live.active !== false) : (matched.active !== false),
+      color: (live && live.color) ? live.color : (matched.color || '#4338CA')
+    };
+    if (!safeUser.active) return { blocked: true };
+    return { user: safeUser };
+  }
+  return null;
+}
 const THEME_KEY = 'stokbon_theme_pref';
 let stockChartInstance = null;
 let isDark = false;
@@ -983,118 +1050,91 @@ document.getElementById('loginForm').addEventListener('submit', (e) => {
   const errEl = document.getElementById('loginError');
   const submitBtn = e.target.querySelector('button[type="submit"]');
 
-  if (isGAS()) {
+  if (isGAS() || hasRemoteAPI()) {
     errEl.classList.add('hidden');
-    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Masuk...'; }
-    google.script.run
-      .withSuccessHandler((res) => {
-        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
-        if (!res || !res.ok) {
-          errEl.textContent = (res && res.error) ? res.error : 'Username atau password salah.';
-          errEl.classList.remove('hidden');
-          return;
-        }
-        if (res.data && Array.isArray(res.data.items)) {
-          state = res.data;
-          window._serverSyncVersion = String(res.data.syncVersion || '0');
-          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
-          setSyncPill('Tersinkron');
-          finishLoginSuccess(res.user);
-        } else {
-          // Masuk langsung pakai cache lokal, lalu tarik data terbaru di belakang layar
-          finishLoginSuccess(res.user);
-          setSyncPill('Menyinkronkan...');
-          syncDataInBackground();
-        }
-      })
-      .withFailureHandler(() => {
-        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
-        errEl.textContent = 'Gagal terhubung ke server Google Sheets. Coba lagi.';
-        errEl.classList.remove('hidden');
-      })
-      .loginUser(u, p, true);
-    return;
-  }
-
-  if (hasRemoteAPI()) {
-    errEl.classList.add('hidden');
-    // FAST PATH: Cek cache lokal dulu agar masuk Dashboard instan (< 0.1 detik)!
-    const cachedUser = Array.isArray(state.users)
-      ? state.users.find(x => String(x.username || '').trim().toLowerCase() === u.toLowerCase() && String(x.password) === p)
-      : null;
-
-    if (cachedUser) {
-      if (!cachedUser.active) {
-        errEl.textContent = 'Akun ini sedang dinonaktifkan oleh Admin.';
-        errEl.classList.remove('hidden');
-        return;
-      }
-      // Masuk langsung tanpa menunggu loading Apps Script
-      finishLoginSuccess(cachedUser);
+    // FAST PATH: Sekali klik langsung masuk Dashboard tanpa menunggu loading server!
+    const instant = findInstantUser(u, p);
+    if (instant && instant.blocked) {
+      errEl.textContent = 'Akun ini sedang dinonaktifkan oleh Admin.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    if (instant && instant.user) {
+      saveAuthCache(instant.user, p);
+      finishLoginSuccess(instant.user);
       setSyncPill('Menyinkronkan...');
-      // Verifikasi diam-diam & tarik data terbaru dari Google Sheets di latar belakang
-      apiGet('getAllData')
-        .then((data) => {
-          if (data && Array.isArray(data.items) && !window._isSavingToGAS) {
-            state = data;
-            window._serverSyncVersion = String(data.syncVersion || '0');
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
-            const liveUser = Array.isArray(data.users)
-              ? data.users.find(x => String(x.username || '').trim().toLowerCase() === u.toLowerCase())
-              : null;
-            if (liveUser && !liveUser.active) {
-              clearSession();
-              currentUser = null;
-              document.getElementById('appShell').classList.add('hidden');
-              document.getElementById('loginScreen').classList.remove('hidden');
-              errEl.textContent = 'Akun ini telah dinonaktifkan oleh Admin.';
-              errEl.classList.remove('hidden');
-              return;
-            }
-            if (liveUser && String(liveUser.password) !== p) {
-              clearSession();
-              currentUser = null;
-              document.getElementById('appShell').classList.add('hidden');
-              document.getElementById('loginScreen').classList.remove('hidden');
-              errEl.textContent = 'Password telah diperbarui. Silakan login ulang.';
-              errEl.classList.remove('hidden');
-              return;
-            }
-            setSyncPill('Tersinkron');
-            if (canSafeAutoRender()) renderShell();
+      // Tarik data terbaru di latar belakang tanpa memblokir masuk Dashboard
+      const applyLiveData = (data) => {
+        if (data && Array.isArray(data.items) && !window._isSavingToGAS) {
+          state = data;
+          window._serverSyncVersion = String(data.syncVersion || '0');
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
+          const liveUser = Array.isArray(data.users)
+            ? data.users.find(x => String(x.username || '').trim().toLowerCase() === u.toLowerCase())
+            : null;
+          if (liveUser && liveUser.active === false) {
+            clearSession();
+            currentUser = null;
+            document.getElementById('appShell').classList.add('hidden');
+            document.getElementById('loginScreen').classList.remove('hidden');
+            errEl.textContent = 'Akun ini telah dinonaktifkan oleh Admin.';
+            errEl.classList.remove('hidden');
+            return;
           }
-        })
-        .catch(() => { setSyncPill('Offline'); });
+          setSyncPill('Tersinkron');
+          if (canSafeAutoRender()) renderShell();
+        }
+      };
+      if (isGAS()) {
+        google.script.run
+          .withSuccessHandler(applyLiveData)
+          .withFailureHandler(() => { setSyncPill('Offline'); })
+          .getAllData();
+      } else {
+        apiGet('getAllData')
+          .then(applyLiveData)
+          .catch(() => { setSyncPill('Offline'); });
+      }
       return;
     }
 
-    // FALLBACK: Jika user baru / password baru diganti dan belum ada di cache lokal, cek langsung ke server
+    // FALLBACK: Hanya jika user baru / password baru diganti dan belum tersimpan di cache
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Memeriksa...'; }
-    apiPost('login', { username: u, password: p, includeData: true })
-      .then((res) => {
-        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
-        if (!res || !res.ok) {
-          errEl.textContent = (res && res.error) ? res.error : 'Username atau password salah.';
-          errEl.classList.remove('hidden');
-          return;
-        }
-        if (res.data && Array.isArray(res.data.items)) {
-          state = res.data;
-          window._serverSyncVersion = String(res.data.syncVersion || '0');
-          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
-          setSyncPill('Tersinkron');
-          finishLoginSuccess(res.user);
-        } else {
-          finishLoginSuccess(res.user);
-          setSyncPill('Menyinkronkan...');
-          syncDataInBackground();
-        }
-      })
-      .catch(() => {
-        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
-        errEl.textContent = 'Gagal terhubung ke API Google Sheets. Pastikan Code.gs sudah di-update & Deploy ulang.';
+    const handleServerLogin = (res) => {
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
+      if (!res || !res.ok) {
+        errEl.textContent = (res && res.error) ? res.error : 'Username atau password salah.';
         errEl.classList.remove('hidden');
-      });
+        return;
+      }
+      saveAuthCache(res.user, p);
+      if (res.data && Array.isArray(res.data.items)) {
+        state = res.data;
+        window._serverSyncVersion = String(res.data.syncVersion || '0');
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
+        setSyncPill('Tersinkron');
+        finishLoginSuccess(res.user);
+      } else {
+        finishLoginSuccess(res.user);
+        setSyncPill('Menyinkronkan...');
+        syncDataInBackground();
+      }
+    };
+    const handleServerError = () => {
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
+      errEl.textContent = 'Gagal terhubung ke server Google Sheets. Coba lagi.';
+      errEl.classList.remove('hidden');
+    };
+    if (isGAS()) {
+      google.script.run
+        .withSuccessHandler(handleServerLogin)
+        .withFailureHandler(handleServerError)
+        .loginUser(u, p, true);
+    } else {
+      apiPost('login', { username: u, password: p, includeData: true })
+        .then(handleServerLogin)
+        .catch(handleServerError);
+    }
     return;
   }
 
