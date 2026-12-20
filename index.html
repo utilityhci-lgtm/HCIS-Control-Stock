@@ -428,6 +428,7 @@
 
 <script>
 const STORAGE_KEY = 'hci_stock_utility_v6';
+const SESSION_KEY = 'hci_stock_utility_session_v1';
 const THEME_KEY = 'stokbon_theme_pref';
 let stockChartInstance = null;
 let isDark = false;
@@ -896,15 +897,82 @@ document.getElementById('toggleLoginPass').addEventListener('click', () => {
   inp.type = inp.type === 'password' ? 'text' : 'password';
 });
 
-function finishLoginSuccess(user) {
+function saveSession(user, tabId) {
+  try {
+    if (!user) return;
+    localStorage.setItem(SESSION_KEY, JSON.stringify({
+      user,
+      activeTab: tabId || activeTab || 'dashboard',
+      savedAt: Date.now()
+    }));
+  } catch (e) {}
+}
+
+function loadSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.user && parsed.user.id && parsed.user.username) {
+      return parsed;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function clearSession() {
+  try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+}
+
+function syncDataInBackground() {
+  if (window._isSyncingFromGAS || window._isSavingToGAS) return;
+  if (isGAS()) {
+    window._isSyncingFromGAS = true;
+    google.script.run
+      .withSuccessHandler((data) => {
+        window._isSyncingFromGAS = false;
+        if (data && Array.isArray(data.items) && !window._isSavingToGAS) {
+          state = data;
+          window._serverSyncVersion = String(data.syncVersion || '0');
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
+          setSyncPill('Tersinkron');
+          if (canSafeAutoRender()) renderShell();
+        }
+      })
+      .withFailureHandler(() => { window._isSyncingFromGAS = false; setSyncPill('Offline'); })
+      .getAllData();
+  } else if (hasRemoteAPI()) {
+    window._isSyncingFromGAS = true;
+    apiGet('getAllData')
+      .then((data) => {
+        window._isSyncingFromGAS = false;
+        if (data && Array.isArray(data.items) && !window._isSavingToGAS) {
+          state = data;
+          window._serverSyncVersion = String(data.syncVersion || '0');
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
+          setSyncPill('Tersinkron');
+          if (canSafeAutoRender()) renderShell();
+        }
+      })
+      .catch(() => { window._isSyncingFromGAS = false; setSyncPill('Offline'); });
+  }
+}
+
+function finishLoginSuccess(user, opts = {}) {
   currentUser = user;
+  const targetTab = (opts.activeTab && (user.role === 'ADMIN' || ['dashboard', 'bon-form', 'stok'].includes(opts.activeTab)))
+    ? opts.activeTab
+    : 'dashboard';
+  activeTab = targetTab;
+  draftBonItems = [{ itemId: '', qty: 1 }];
+  saveSession(user, targetTab);
   document.getElementById('loginError').classList.add('hidden');
   document.getElementById('loginScreen').classList.add('hidden');
   document.getElementById('appShell').classList.remove('hidden');
-  activeTab = 'dashboard';
-  draftBonItems = [{ itemId: '', qty: 1 }];
   renderShell();
-  showToast(`Selamat datang, ${user.name}!`, 'success');
+  if (!opts.silent) {
+    showToast(`Selamat datang, ${user.name}!`, 'success');
+  }
 }
 
 document.getElementById('loginForm').addEventListener('submit', (e) => {
@@ -916,68 +984,60 @@ document.getElementById('loginForm').addEventListener('submit', (e) => {
 
   if (isGAS()) {
     errEl.classList.add('hidden');
-    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Memeriksa...'; }
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Masuk...'; }
     google.script.run
       .withSuccessHandler((res) => {
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
         if (!res || !res.ok) {
-          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
           errEl.textContent = (res && res.error) ? res.error : 'Username atau password salah.';
           errEl.classList.remove('hidden');
           return;
         }
-        // Ambil data terbaru dari Google Sheets sebelum masuk Dashboard
-        google.script.run
-          .withSuccessHandler((data) => {
-            if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
-            if (data && Array.isArray(data.items)) {
-              state = data;
-              window._serverSyncVersion = String(data.syncVersion || '0');
-              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
-            }
-            finishLoginSuccess(res.user);
-          })
-          .withFailureHandler(() => {
-            if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
-            finishLoginSuccess(res.user);
-          })
-          .getAllData();
+        if (res.data && Array.isArray(res.data.items)) {
+          state = res.data;
+          window._serverSyncVersion = String(res.data.syncVersion || '0');
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
+          setSyncPill('Tersinkron');
+          finishLoginSuccess(res.user);
+        } else {
+          // Masuk langsung pakai cache lokal, lalu tarik data terbaru di belakang layar
+          finishLoginSuccess(res.user);
+          setSyncPill('Menyinkronkan...');
+          syncDataInBackground();
+        }
       })
       .withFailureHandler(() => {
         if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
         errEl.textContent = 'Gagal terhubung ke server Google Sheets. Coba lagi.';
         errEl.classList.remove('hidden');
       })
-      .loginUser(u, p);
+      .loginUser(u, p, true);
     return;
   }
 
   if (hasRemoteAPI()) {
     errEl.classList.add('hidden');
-    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Memeriksa...'; }
-    apiPost('login', { username: u, password: p })
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Masuk...'; }
+    apiPost('login', { username: u, password: p, includeData: true })
       .then((res) => {
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
         if (!res || !res.ok) {
-          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
           errEl.textContent = (res && res.error) ? res.error : 'Username atau password salah.';
           errEl.classList.remove('hidden');
           return;
         }
-        return apiGet('getAllData')
-          .then((data) => {
-            if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
-            if (data && Array.isArray(data.items)) {
-              state = data;
-              window._serverSyncVersion = String(data.syncVersion || '0');
-              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
-            }
-            setSyncPill('Tersinkron');
-            finishLoginSuccess(res.user);
-          })
-          .catch(() => {
-            if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
-            setSyncPill('Offline');
-            finishLoginSuccess(res.user);
-          });
+        if (res.data && Array.isArray(res.data.items)) {
+          state = res.data;
+          window._serverSyncVersion = String(res.data.syncVersion || '0');
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
+          setSyncPill('Tersinkron');
+          finishLoginSuccess(res.user);
+        } else {
+          // Masuk langsung tanpa menunggu round-trip kedua; sync berjalan di background
+          finishLoginSuccess(res.user);
+          setSyncPill('Menyinkronkan...');
+          syncDataInBackground();
+        }
       })
       .catch(() => {
         if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Masuk ke Dashboard →'; }
@@ -1006,6 +1066,7 @@ document.getElementById('loginForm').addEventListener('submit', (e) => {
 window.logout = function() {
   if (currentUser) addAudit('LOGOUT', `${currentUser.name} keluar dari sesi`);
   currentUser = null;
+  clearSession();
   document.getElementById('appShell').classList.add('hidden');
   document.getElementById('loginScreen').classList.remove('hidden');
   document.getElementById('loginPassword').value = '';
@@ -1053,6 +1114,7 @@ window.openTab = function(tabId) {
     return;
   }
   activeTab = tabId;
+  if (currentUser) saveSession(currentUser, activeTab);
   renderShell();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 };
@@ -2697,6 +2759,25 @@ setInterval(() => {
     }
   } catch (e) {}
 }, 8000);
+
+// Auto-restore sesi saat halaman di-refresh agar tidak keluar aplikasi
+(function initSession() {
+  const saved = loadSession();
+  if (saved && saved.user) {
+    finishLoginSuccess(saved.user, { activeTab: saved.activeTab, silent: true });
+    if (isGAS() || hasRemoteAPI()) {
+      setSyncPill('Menyinkronkan...');
+      syncDataInBackground();
+    }
+  } else if (hasRemoteAPI()) {
+    // Warm-up server Apps Script di belakang layar agar login pertama jauh lebih cepat
+    apiGet('version').then((verRes) => {
+      if (verRes && verRes.ok && verRes.syncVersion !== undefined) {
+        window._serverSyncVersion = String(verRes.syncVersion);
+      }
+    }).catch(() => {});
+  }
+})();
 </script>
 </body>
 </html>
