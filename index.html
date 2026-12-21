@@ -751,8 +751,8 @@ let activeTab = 'dashboard';
 let stockSearch = '';
 let stockCategory = 'Semua';
 let stockTypeTab = 'CONSUMABLE';
-const NON_CONSUMABLE_PRESET_CATS = ['Bearing', 'Kontaktor', 'Thermal Overload', 'MCB', 'Auto Drain'];
-const CONSUMABLE_PRESET_CATS = ['Chemical', 'Filter', 'Material', 'Alat Kerja'];
+const NON_CONSUMABLE_PRESET_CATS = ['Bearing', 'Kontaktor', 'Thermal Overload', 'MCB', 'Auto Drain', 'Other'];
+const CONSUMABLE_PRESET_CATS = ['Chemical', 'Filter', 'Material', 'Alat Kerja', 'Other'];
 
 const CATEGORY_CODE_PREFIX = {
   'bearing': 'BRG',
@@ -763,7 +763,8 @@ const CATEGORY_CODE_PREFIX = {
   'chemical': 'CHM',
   'filter': 'FLT',
   'material': 'MTR',
-  'alat kerja': 'ALT'
+  'alat kerja': 'ALT',
+  'other': 'OTH'
 };
 
 function getCategoryPrefix(cat, stockType) {
@@ -814,6 +815,7 @@ function formatItemDisplayName(it) {
   return sp ? `${it.name} — ${sp}` : it.name;
 }
 let stockItemFilter = '';
+let stockSpecFilter = '';
 let matrixYear = currentWIBYear();
 let bonFilterDate = '';
 let bonFilterStatus = 'APPROVED';
@@ -2380,17 +2382,31 @@ function renderStok(el) {
   const cats = ['Semua', ...new Set(baseCats)];
   if (!cats.includes(stockCategory)) stockCategory = 'Semua';
 
+  const catScopedPool = stockCategory === 'Semua'
+    ? activePool
+    : activePool.filter(i => i.category === stockCategory);
+
+  const specTypes = isNC
+    ? [...new Set(catScopedPool.map(i => String(i.specType || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id', { sensitivity: 'base' }))
+    : [];
+  if (stockSpecFilter && !specTypes.includes(stockSpecFilter)) stockSpecFilter = '';
+
+  const dropdownPool = (isNC && stockSpecFilter)
+    ? catScopedPool.filter(i => String(i.specType || '').trim() === stockSpecFilter)
+    : catScopedPool;
+
   const q = isNC ? stockSearch.trim().toLowerCase() : '';
   const filtered = activePool.filter(i => {
     const matchItem = !stockItemFilter || i.id === stockItemFilter;
     const matchCat = stockCategory === 'Semua' || i.category === stockCategory;
+    const matchSpec = !isNC || !stockSpecFilter || String(i.specType || '').trim() === stockSpecFilter;
     const matchQ = !q
       || String(i.name || '').toLowerCase().includes(q)
       || String(i.code || '').toLowerCase().includes(q)
       || String(i.specType || '').toLowerCase().includes(q)
       || String(i.category || '').toLowerCase().includes(q)
       || String(i.location || '').toLowerCase().includes(q);
-    return matchItem && matchCat && matchQ;
+    return matchItem && matchCat && matchSpec && matchQ;
   });
 
   let itemDetailHTML = '';
@@ -2520,10 +2536,14 @@ function renderStok(el) {
         <div class="flex flex-col sm:flex-row sm:items-center gap-3">
           <select onchange="setStockItemFilter(this.value)" class="w-full sm:flex-1 min-w-0 px-4 py-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/40 text-sm font-bold text-ink focus:bg-white focus:border-indigo-500 outline-none">
             <option value="">-- Dropdown Pilih ${isNC ? 'Nama Part / Tipe' : 'Nama Item'} (Lihat Keluar / Masuk) --</option>
-            ${activePool.map(it => `<option value="${it.id}" ${stockItemFilter === it.id ? 'selected' : ''}>${escapeHtml(formatItemDisplayName(it))} (${escapeHtml(it.code)})</option>`).join('')}
+            ${dropdownPool.map(it => `<option value="${it.id}" ${stockItemFilter === it.id ? 'selected' : ''}>${escapeHtml(formatItemDisplayName(it))} (${escapeHtml(it.code)})</option>`).join('')}
           </select>
           ${isNC ? `
-            <input type="search" value="${escapeHtml(stockSearch)}" oninput="setStockSearch(this.value)" placeholder="Cari tipe (mis. 6204, LC1D09, 10A)..." class="w-full sm:w-72 px-4 py-2.5 rounded-2xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold outline-none focus:bg-white focus:border-indigo-500">
+            <select onchange="setStockSpecFilter(this.value)" class="w-full sm:w-52 shrink-0 px-3.5 py-2.5 rounded-2xl border border-amber-300/80 bg-amber-50/60 text-xs sm:text-sm font-bold text-ink focus:bg-white focus:border-amber-500 outline-none">
+              <option value="">Semua Tipe (${specTypes.length})</option>
+              ${specTypes.map(sp => `<option value="${escapeHtml(sp)}" ${stockSpecFilter === sp ? 'selected' : ''}>${escapeHtml(sp)}</option>`).join('')}
+            </select>
+            <input type="search" value="${escapeHtml(stockSearch)}" oninput="setStockSearch(this.value)" placeholder="Cari nama, kode, atau tipe..." class="w-full sm:w-64 shrink-0 px-4 py-2.5 rounded-2xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold outline-none focus:bg-white focus:border-indigo-500">
           ` : `
             <div class="flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
               ${cats.map(c => `<button onclick="setStockCat('${escapeHtml(c)}')" class="shrink-0 px-3.5 py-2 rounded-full text-xs font-bold transition ${stockCategory === c ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${escapeHtml(c)}</button>`).join('')}
@@ -2635,7 +2655,8 @@ window.setStockSearch = function(v) {
   const inp = document.querySelector('#mainContent input[type="search"]');
   if (inp) { inp.focus(); inp.setSelectionRange(v.length, v.length); }
 };
-window.setStockCat = function(c) { stockCategory = c; renderStok(document.getElementById('mainContent')); };
+window.setStockCat = function(c) { stockCategory = c; stockSpecFilter = ''; stockItemFilter = ''; renderStok(document.getElementById('mainContent')); };
+window.setStockSpecFilter = function(sp) { stockSpecFilter = sp; stockItemFilter = ''; renderStok(document.getElementById('mainContent')); };
 window.setStockItemFilter = function(id) { stockItemFilter = id; renderStok(document.getElementById('mainContent')); };
 
 window.openAddItemModal = function(presetType, editItemId, duplicateFromId) {
