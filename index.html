@@ -753,6 +753,58 @@ let stockCategory = 'Semua';
 let stockTypeTab = 'CONSUMABLE';
 const NON_CONSUMABLE_PRESET_CATS = ['Bearing', 'Kontaktor', 'Thermal Overload', 'MCB', 'Auto Drain'];
 const CONSUMABLE_PRESET_CATS = ['Chemical', 'Filter', 'Material', 'Alat Kerja'];
+
+const CATEGORY_CODE_PREFIX = {
+  'bearing': 'BRG',
+  'kontaktor': 'KTR',
+  'thermal overload': 'TOL',
+  'mcb': 'MCB',
+  'auto drain': 'ADR',
+  'chemical': 'CHM',
+  'filter': 'FLT',
+  'material': 'MTR',
+  'alat kerja': 'ALT'
+};
+
+function getCategoryPrefix(cat, stockType) {
+  const clean = String(cat || '').trim().toLowerCase();
+  if (CATEGORY_CODE_PREFIX[clean]) return CATEGORY_CODE_PREFIX[clean];
+  const words = clean.replace(/[^a-z0-9\s]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    const abbr = words.map(w => w[0]).join('').toUpperCase();
+    if (abbr.length >= 3) return abbr.slice(0, 3);
+    const pad = (words[0].slice(0, 3 - abbr.length + 1) + words.slice(1).map(w => w[0]).join('')).toUpperCase();
+    return pad.slice(0, 3);
+  }
+  if (words.length === 1 && words[0].length >= 2) {
+    return words[0].slice(0, 3).toUpperCase();
+  }
+  return stockType === 'NON_CONSUMABLE' ? 'NCP' : 'CSM';
+}
+
+function generateNextItemCode(cat, stockType, excludeItemId) {
+  const prefix = getCategoryPrefix(cat, stockType);
+  const re = new RegExp('^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-(\\d+)$', 'i');
+  const existingCodes = new Set();
+  let maxNum = 0;
+  (state.items || []).forEach(it => {
+    if (excludeItemId && it.id === excludeItemId) return;
+    const c = String(it.code || '').trim();
+    existingCodes.add(c.toUpperCase());
+    const m = c.match(re);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  });
+  let next = maxNum + 1;
+  let candidate = `${prefix}-${String(next).padStart(3, '0')}`;
+  while (existingCodes.has(candidate.toUpperCase())) {
+    next += 1;
+    candidate = `${prefix}-${String(next).padStart(3, '0')}`;
+  }
+  return candidate;
+}
 function getItemStockType(it) {
   return String(it && it.stockType ? it.stockType : 'CONSUMABLE').trim().toUpperCase() === 'NON_CONSUMABLE' ? 'NON_CONSUMABLE' : 'CONSUMABLE';
 }
@@ -2598,18 +2650,30 @@ window.openAddItemModal = function(presetType, editItemId, duplicateFromId) {
   const isEdit = !!editing;
   const isDup = !!dup;
 
-  const autoCode = (t) => {
-    const cnt = state.items.filter(x => getItemStockType(x) === t).length + 1;
-    return (t === 'NON_CONSUMABLE' ? 'NC-' : 'BRG-') + String(cnt).padStart(3, '0');
+  let codeManuallyEdited = false;
+
+  const autoCode = (t, catOverride) => {
+    const catEl = document.getElementById('newItemCat');
+    const chosenCat = catOverride !== undefined ? catOverride : (catEl ? catEl.value : (src ? src.category : (t === 'NON_CONSUMABLE' ? 'Bearing' : 'Chemical')));
+    return generateNextItemCode(chosenCat, t, isEdit ? editing.id : null);
   };
+
+  const initCat = src ? src.category : (initType === 'NON_CONSUMABLE' ? 'Bearing' : 'Chemical');
 
   document.getElementById('actionModalTitle').textContent = isEdit
     ? `Edit ${initType === 'NON_CONSUMABLE' ? 'Part Non-Consumable' : 'Barang'}`
     : (isDup ? 'Tambah Tipe / Varian Baru' : (initType === 'NON_CONSUMABLE' ? 'Tambah Non-Consumable Part' : 'Tambah Barang Baru'));
 
-  const renderPresetPills = (t) => {
+  const renderPresetPills = (t, activeCat) => {
     const list = t === 'NON_CONSUMABLE' ? NON_CONSUMABLE_PRESET_CATS : CONSUMABLE_PRESET_CATS;
-    return list.map(c => `<button type="button" onclick="document.getElementById('newItemCat').value='${escapeHtml(c)}'" class="px-2.5 py-1 rounded-full text-[10.5px] font-bold border border-slate-200 bg-slate-50 hover:bg-slate-900 hover:text-white transition">${escapeHtml(c)}</button>`).join('');
+    const normActive = String(activeCat || '').trim().toLowerCase();
+    return list.map(c => {
+      const isAct = c.toLowerCase() === normActive;
+      const cls = isAct
+        ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-900 hover:text-white';
+      return `<button type="button" data-preset-cat="${escapeHtml(c)}" class="cat-preset-btn px-2.5 py-1 rounded-full text-[10.5px] font-bold border transition ${cls}">${escapeHtml(c)}</button>`;
+    }).join('');
   };
 
   const supplierOptions = (state.suppliers || []).map(s => `<option value="${escapeHtml(s.name)}">`).join('');
@@ -2624,12 +2688,15 @@ window.openAddItemModal = function(presetType, editItemId, duplicateFromId) {
 
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">Kode ${initType === 'NON_CONSUMABLE' ? 'Part' : 'Barang'}</label>
-          <input id="newItemCode" required value="${escapeHtml(isEdit ? editing.code : autoCode(initType))}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+          <div class="flex items-center justify-between mb-1">
+            <label id="newItemCodeLabel" class="block text-xs font-bold text-slate-700">Kode ${initType === 'NON_CONSUMABLE' ? 'Part' : 'Barang'}</label>
+            <button type="button" id="btnRefreshAutoCode" title="Isi otomatis sesuai urutan kategori" class="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 transition">↻ Auto</button>
+          </div>
+          <input id="newItemCode" required value="${escapeHtml(isEdit ? editing.code : autoCode(initType, initCat))}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums outline-none focus:border-indigo-500">
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-700 mb-1">Kategori</label>
-          <input id="newItemCat" required list="itemCatDatalist" value="${escapeHtml(src ? src.category : (initType === 'NON_CONSUMABLE' ? 'Bearing' : 'Chemical'))}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+          <input id="newItemCat" required list="itemCatDatalist" value="${escapeHtml(initCat)}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500">
           <datalist id="itemCatDatalist">
             ${[...NON_CONSUMABLE_PRESET_CATS, ...CONSUMABLE_PRESET_CATS].map(c => `<option value="${escapeHtml(c)}">`).join('')}
           </datalist>
@@ -2637,12 +2704,12 @@ window.openAddItemModal = function(presetType, editItemId, duplicateFromId) {
       </div>
 
       <div id="catPresetPills" class="flex flex-wrap gap-1.5 -mt-1">
-        ${renderPresetPills(initType)}
+        ${renderPresetPills(initType, initCat)}
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">Nama ${initType === 'NON_CONSUMABLE' ? 'Part' : 'Barang'}</label>
+          <label id="newItemNameLabel" class="block text-xs font-bold text-slate-700 mb-1">Nama ${initType === 'NON_CONSUMABLE' ? 'Part' : 'Barang'}</label>
           <input id="newItemName" required value="${escapeHtml(src ? src.name : '')}" placeholder="${initType === 'NON_CONSUMABLE' ? 'Contoh: Bearing / Kontaktor / MCB' : 'Contoh: Kabel Ties 30cm'}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
         </div>
         <div>
@@ -2686,16 +2753,47 @@ window.openAddItemModal = function(presetType, editItemId, duplicateFromId) {
   `;
   openModal('actionModal');
 
+  const syncCodeForCurrentCat = (forceAuto) => {
+    const t = document.getElementById('newItemStockType').value;
+    const catVal = document.getElementById('newItemCat').value;
+    if (forceAuto || (!isEdit && !codeManuallyEdited)) {
+      document.getElementById('newItemCode').value = autoCode(t, catVal);
+      if (forceAuto) codeManuallyEdited = false;
+    }
+    document.getElementById('catPresetPills').innerHTML = renderPresetPills(t, catVal);
+    bindPresetButtons();
+  };
+
+  const bindPresetButtons = () => {
+    document.querySelectorAll('#catPresetPills .cat-preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const chosen = btn.getAttribute('data-preset-cat') || '';
+        document.getElementById('newItemCat').value = chosen;
+        syncCodeForCurrentCat(!isEdit);
+      });
+    });
+  };
+  bindPresetButtons();
+
+  document.getElementById('newItemCat').addEventListener('input', () => syncCodeForCurrentCat(false));
+  document.getElementById('newItemCode').addEventListener('input', () => { codeManuallyEdited = true; });
+  document.getElementById('btnRefreshAutoCode').addEventListener('click', () => syncCodeForCurrentCat(true));
+
   const setModalStockType = (t) => {
     document.getElementById('newItemStockType').value = t;
     document.getElementById('btnTypeCon').className = 'py-2 rounded-xl text-xs font-extrabold transition ' + (t === 'CONSUMABLE' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600');
     document.getElementById('btnTypeNC').className = 'py-2 rounded-xl text-xs font-extrabold transition ' + (t === 'NON_CONSUMABLE' ? 'bg-gradient-to-r from-[#FDE8BD] to-[#E5C17B] text-[#10162E] shadow-sm' : 'text-slate-600');
-    document.getElementById('catPresetPills').innerHTML = renderPresetPills(t);
+    document.getElementById('newItemCodeLabel').textContent = 'Kode ' + (t === 'NON_CONSUMABLE' ? 'Part' : 'Barang');
+    document.getElementById('newItemNameLabel').textContent = 'Nama ' + (t === 'NON_CONSUMABLE' ? 'Part' : 'Barang');
     if (!isEdit) {
-      document.getElementById('newItemCode').value = autoCode(t);
       if (!isDup) {
         document.getElementById('newItemCat').value = t === 'NON_CONSUMABLE' ? 'Bearing' : 'Chemical';
       }
+      codeManuallyEdited = false;
+      syncCodeForCurrentCat(true);
+    } else {
+      document.getElementById('catPresetPills').innerHTML = renderPresetPills(t, document.getElementById('newItemCat').value);
+      bindPresetButtons();
     }
   };
   document.getElementById('btnTypeCon').addEventListener('click', () => setModalStockType('CONSUMABLE'));
