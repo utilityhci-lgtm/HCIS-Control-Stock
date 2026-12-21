@@ -750,6 +750,17 @@ let currentUser = null;
 let activeTab = 'dashboard';
 let stockSearch = '';
 let stockCategory = 'Semua';
+let stockTypeTab = 'CONSUMABLE';
+const NON_CONSUMABLE_PRESET_CATS = ['Bearing', 'Kontaktor', 'Thermal Overload', 'MCB', 'Auto Drain'];
+const CONSUMABLE_PRESET_CATS = ['Chemical', 'Filter', 'Material', 'Alat Kerja'];
+function getItemStockType(it) {
+  return String(it && it.stockType ? it.stockType : 'CONSUMABLE').trim().toUpperCase() === 'NON_CONSUMABLE' ? 'NON_CONSUMABLE' : 'CONSUMABLE';
+}
+function formatItemDisplayName(it) {
+  if (!it) return '';
+  const sp = it.specType ? String(it.specType).trim() : '';
+  return sp ? `${it.name} — ${sp}` : it.name;
+}
 let stockItemFilter = '';
 let matrixYear = currentWIBYear();
 let bonFilterDate = '';
@@ -2134,7 +2145,7 @@ function renderDraftItems() {
         <div class="flex items-center gap-2">
           <select onchange="updateDraftItemField(${idx}, 'itemId', this.value)" class="flex-1 min-w-0 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold outline-none focus:border-indigo-500">
             <option value="">-- Pilih Barang --</option>
-            ${state.items.map(it => `<option value="${it.id}" ${row.itemId === it.id ? 'selected' : ''}>${escapeHtml(it.name)} (Stok: ${it.stock} ${escapeHtml(it.unit)})</option>`).join('')}
+            ${state.items.map(it => `<option value="${it.id}" ${row.itemId === it.id ? 'selected' : ''}>${getItemStockType(it) === 'NON_CONSUMABLE' ? '[Part] ' : ''}${escapeHtml(formatItemDisplayName(it))} (Stok: ${it.stock} ${escapeHtml(it.unit)})</option>`).join('')}
           </select>
           ${draftBonItems.length > 1 ? `<button type="button" onclick="removeDraftBonItem(${idx})" class="w-9 h-9 rounded-xl bg-rose-50 text-rose-500 hover:bg-rose-100 font-bold shrink-0">×</button>` : ''}
         </div>
@@ -2306,18 +2317,33 @@ function renderApproval(el) {
 // MASTER STOK VIEW
 function renderStok(el) {
   const isAdmin = currentUser.role === 'ADMIN';
-  const cats = ['Semua', ...new Set(state.items.map(i => i.category))];
-  const filtered = state.items.filter(i => {
+  const isNC = stockTypeTab === 'NON_CONSUMABLE';
+  const consumableItems = state.items.filter(i => getItemStockType(i) === 'CONSUMABLE');
+  const nonConsumableItems = state.items.filter(i => getItemStockType(i) === 'NON_CONSUMABLE');
+  const activePool = isNC ? nonConsumableItems : consumableItems;
+
+  const baseCats = isNC
+    ? [...NON_CONSUMABLE_PRESET_CATS, ...activePool.map(i => i.category).filter(Boolean)]
+    : activePool.map(i => i.category).filter(Boolean);
+  const cats = ['Semua', ...new Set(baseCats)];
+  if (!cats.includes(stockCategory)) stockCategory = 'Semua';
+
+  const q = isNC ? stockSearch.trim().toLowerCase() : '';
+  const filtered = activePool.filter(i => {
     const matchItem = !stockItemFilter || i.id === stockItemFilter;
     const matchCat = stockCategory === 'Semua' || i.category === stockCategory;
-    const q = stockSearch.trim().toLowerCase();
-    const matchQ = !q || i.name.toLowerCase().includes(q) || i.code.toLowerCase().includes(q) || i.location.toLowerCase().includes(q);
+    const matchQ = !q
+      || String(i.name || '').toLowerCase().includes(q)
+      || String(i.code || '').toLowerCase().includes(q)
+      || String(i.specType || '').toLowerCase().includes(q)
+      || String(i.category || '').toLowerCase().includes(q)
+      || String(i.location || '').toLowerCase().includes(q);
     return matchItem && matchCat && matchQ;
   });
 
   let itemDetailHTML = '';
   if (stockItemFilter) {
-    const sel = state.items.find(x => x.id === stockItemFilter);
+    const sel = activePool.find(x => x.id === stockItemFilter) || state.items.find(x => x.id === stockItemFilter);
     if (sel) {
       const txList = [];
       let totalIn = 0;
@@ -2326,12 +2352,12 @@ function renderStok(el) {
         if (b.status !== 'APPROVED') return;
         b.items.forEach(li => {
           if (li.itemId === sel.id) {
-            const q = Number(li.qty) || 0;
-            if (b.type === 'MASUK') totalIn += q;
-            else totalOut += q;
+            const qty = Number(li.qty) || 0;
+            if (b.type === 'MASUK') totalIn += qty;
+            else totalOut += qty;
             txList.push({
               bonId: b.id, bonNumber: b.bonNumber, date: b.date, type: b.type,
-              qty: q, unit: li.unit, requesterName: b.requesterName,
+              qty, unit: li.unit, requesterName: b.requesterName,
               ref: b.type === 'MASUK' ? `PO: ${b.poNumber || '-'} • ${b.supplier || '-'}` : (b.purpose || '-'),
               approvedAt: b.approvedAt
             });
@@ -2343,10 +2369,13 @@ function renderStok(el) {
         <div class="bg-white rounded-3xl border border-indigo-200/80 shadow-card overflow-hidden animate-view">
           <div class="px-5 py-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-teal-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <div class="text-[10px] font-bold uppercase tracking-widest text-emerald-300">Riwayat Spesifik Item</div>
-              <h3 class="text-base sm:text-lg font-extrabold mt-0.5">${escapeHtml(sel.name)} <span class="text-xs font-semibold text-white/70">(${escapeHtml(sel.code)})</span></h3>
+              <div class="text-[10px] font-bold uppercase tracking-widest text-emerald-300">Riwayat Spesifik ${getItemStockType(sel) === 'NON_CONSUMABLE' ? 'Part' : 'Item'}</div>
+              <h3 class="text-base sm:text-lg font-extrabold mt-0.5">${escapeHtml(formatItemDisplayName(sel))} <span class="text-xs font-semibold text-white/70">(${escapeHtml(sel.code)})</span></h3>
             </div>
-            <button onclick="setStockItemFilter('')" class="self-start sm:self-auto px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold transition">Tutup Detail</button>
+            <div class="flex items-center gap-2 self-start sm:self-auto">
+              ${isAdmin && !isStockLocked() ? `<button onclick="openAddItemModal('${getItemStockType(sel)}', '${sel.id}')" class="px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/35 text-amber-200 text-xs font-bold transition">Edit Item</button>` : ''}
+              <button onclick="setStockItemFilter('')" class="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold transition">Tutup Detail</button>
+            </div>
           </div>
           <div class="p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 border-b border-slate-100 bg-slate-50/70">
             <div class="p-3 rounded-2xl bg-white border border-slate-200/70">
@@ -2401,38 +2430,73 @@ function renderStok(el) {
     }
   }
 
+  const locked = isStockLocked();
+  const emptyStateHTML = `
+    <div class="bg-white rounded-3xl p-8 border border-slate-200/75 shadow-card text-center">
+      <div class="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-3">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25"/></svg>
+      </div>
+      <div class="text-sm font-extrabold text-ink">${isNC ? 'Belum ada Non-Consumable Part yang cocok' : 'Tidak ada barang consumable yang cocok'}</div>
+      <p class="text-xs text-slate-500 mt-1 max-w-md mx-auto">${isNC ? 'Tambahkan part seperti Bearing, Kontaktor, Thermal Overload, MCB, atau Auto Drain beserta tipenya — langsung tersinkron ke Google Sheets dan semua perangkat.' : 'Coba ganti filter kategori atau pilih item lain.'}</p>
+      ${isAdmin && isNC && !locked ? `<button onclick="openAddItemModal('NON_CONSUMABLE')" class="mt-4 px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shadow-lg transition">+ Tambah Part Pertama</button>` : ''}
+    </div>
+  `;
+
   el.innerHTML = `
     <div class="space-y-4 animate-view">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="text-xl font-extrabold text-ink">Master Kontrol Stok</h2>
-          <p class="text-xs sm:text-sm text-slate-500">Pantau ketersediaan barang real-time di gudang.</p>
+          <p class="text-xs sm:text-sm text-slate-500">${isNC ? 'Kelola sparepart non-consumable (Bearing, Kontaktor, Thermal Overload, MCB, Auto Drain) & berbagai tipenya — sync online otomatis.' : 'Pantau ketersediaan barang real-time di gudang.'}</p>
         </div>
-        ${isAdmin ? `<button onclick="openAddItemModal()" ${isStockLocked() ? 'disabled' : ''} class="self-start sm:self-auto px-4 py-2.5 rounded-2xl text-white text-xs font-extrabold shadow-lg transition ${isStockLocked() ? 'bg-rose-400 cursor-not-allowed opacity-80' : 'bg-slate-900 hover:bg-slate-800'}">${isStockLocked() ? '🔒 Stok Dikunci' : '+ Tambah Barang'}</button>` : ''}
+        ${isAdmin ? `<button onclick="openAddItemModal('${stockTypeTab}')" ${locked ? 'disabled' : ''} class="self-start sm:self-auto px-4 py-2.5 rounded-2xl text-white text-xs font-extrabold shadow-lg transition ${locked ? 'bg-rose-400 cursor-not-allowed opacity-80' : 'bg-slate-900 hover:bg-slate-800'}">${locked ? '🔒 Stok Dikunci' : (isNC ? '+ Tambah Part Baru' : '+ Tambah Barang')}</button>` : ''}
       </div>
 
-      <div class="bg-white rounded-3xl p-4 border border-slate-200/75 shadow-card">
+      <!-- Switcher Consumable vs Non-Consumable Part -->
+      <div class="inline-flex p-1 rounded-2xl bg-slate-200/75 border border-slate-200/80 w-full sm:w-auto">
+        <button onclick="setStockTypeTab('CONSUMABLE')" class="flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-2 ${!isNC ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-ink'}">
+          <span>Consumable</span>
+          <span class="px-1.5 py-0.5 rounded-md text-[10px] tabular-nums ${!isNC ? 'bg-white/20 text-white' : 'bg-slate-300/60 text-slate-700'}">${consumableItems.length}</span>
+        </button>
+        <button onclick="setStockTypeTab('NON_CONSUMABLE')" class="flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-2 ${isNC ? 'bg-gradient-to-r from-[#FDE8BD] to-[#E5C17B] text-[#10162E] shadow-sm' : 'text-slate-600 hover:text-ink'}">
+          <span>Non-Consumable Part</span>
+          <span class="px-1.5 py-0.5 rounded-md text-[10px] tabular-nums ${isNC ? 'bg-[#10162E]/15 text-[#10162E]' : 'bg-slate-300/60 text-slate-700'}">${nonConsumableItems.length}</span>
+        </button>
+      </div>
+
+      <div class="bg-white rounded-3xl p-4 border border-slate-200/75 shadow-card space-y-3">
         <div class="flex flex-col sm:flex-row sm:items-center gap-3">
           <select onchange="setStockItemFilter(this.value)" class="w-full sm:flex-1 min-w-0 px-4 py-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/40 text-sm font-bold text-ink focus:bg-white focus:border-indigo-500 outline-none">
-            <option value="">-- Dropdown Pilih Nama Item (Lihat Keluar / Masuk) --</option>
-            ${state.items.map(it => `<option value="${it.id}" ${stockItemFilter === it.id ? 'selected' : ''}>${escapeHtml(it.name)} (${escapeHtml(it.code)})</option>`).join('')}
+            <option value="">-- Dropdown Pilih ${isNC ? 'Nama Part / Tipe' : 'Nama Item'} (Lihat Keluar / Masuk) --</option>
+            ${activePool.map(it => `<option value="${it.id}" ${stockItemFilter === it.id ? 'selected' : ''}>${escapeHtml(formatItemDisplayName(it))} (${escapeHtml(it.code)})</option>`).join('')}
           </select>
-          <div class="flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
-            ${cats.map(c => `<button onclick="setStockCat('${escapeHtml(c)}')" class="shrink-0 px-3.5 py-2 rounded-full text-xs font-bold transition ${stockCategory === c ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${escapeHtml(c)}</button>`).join('')}
-          </div>
+          ${isNC ? `
+            <input type="search" value="${escapeHtml(stockSearch)}" oninput="setStockSearch(this.value)" placeholder="Cari tipe (mis. 6204, LC1D09, 10A)..." class="w-full sm:w-72 px-4 py-2.5 rounded-2xl border border-slate-200 bg-slate-50 text-xs sm:text-sm font-semibold outline-none focus:bg-white focus:border-indigo-500">
+          ` : `
+            <div class="flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+              ${cats.map(c => `<button onclick="setStockCat('${escapeHtml(c)}')" class="shrink-0 px-3.5 py-2 rounded-full text-xs font-bold transition ${stockCategory === c ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${escapeHtml(c)}</button>`).join('')}
+            </div>
+          `}
         </div>
+        ${isNC ? `
+          <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pt-0.5">
+            ${cats.map(c => `<button onclick="setStockCat('${escapeHtml(c)}')" class="shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold transition ${stockCategory === c ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${escapeHtml(c)}</button>`).join('')}
+          </div>
+        ` : ''}
       </div>
       ${itemDetailHTML}
 
+      ${filtered.length === 0 ? emptyStateHTML : `
       <div class="hidden md:block bg-white rounded-3xl border border-slate-200/75 shadow-card overflow-hidden">
         <table class="w-full text-left border-collapse">
           <thead>
             <tr class="bg-slate-50 border-b border-slate-200/70 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              <th class="px-5 py-3.5">Barang</th>
+              <th class="px-5 py-3.5">${isNC ? 'Part & Tipe / Spesifikasi' : 'Barang'}</th>
               <th class="px-4 py-3.5">Kategori</th>
               <th class="px-4 py-3.5">Lokasi</th>
               <th class="px-4 py-3.5 text-right">Stok</th>
               <th class="px-4 py-3.5">Status</th>
+              ${isAdmin ? '<th class="px-4 py-3.5 text-right">Aksi Online</th>' : ''}
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 text-sm">
@@ -2445,13 +2509,25 @@ function renderStok(el) {
               return `
                 <tr class="hover:bg-slate-50/70 transition">
                   <td class="px-5 py-3.5">
-                    <div class="font-bold text-ink">${escapeHtml(it.name)}</div>
-                    <div class="text-[11px] text-slate-400 font-semibold">${escapeHtml(it.code)}</div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-bold text-ink">${escapeHtml(it.name)}</span>
+                      ${it.specType ? `<span class="px-2 py-0.5 rounded-md text-[10.5px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200/80">${escapeHtml(it.specType)}</span>` : ''}
+                    </div>
+                    <div class="text-[11px] text-slate-400 font-semibold mt-0.5">${escapeHtml(it.code)}${it.supplier ? ' • ' + escapeHtml(it.supplier) : ''}</div>
                   </td>
                   <td class="px-4 py-3.5 text-xs font-semibold text-slate-600">${escapeHtml(it.category)}</td>
                   <td class="px-4 py-3.5 text-xs text-slate-500">${escapeHtml(it.location)}</td>
                   <td class="px-4 py-3.5 text-right font-extrabold tabular-nums text-ink">${it.stock} <span class="text-xs font-medium text-slate-500">${escapeHtml(it.unit)}</span></td>
                   <td class="px-4 py-3.5">${badge}</td>
+                  ${isAdmin ? `
+                    <td class="px-4 py-3.5 text-right whitespace-nowrap">
+                      <div class="inline-flex items-center gap-1.5">
+                        <button onclick="openAddItemModal('${getItemStockType(it)}', '${it.id}')" ${locked ? 'disabled' : ''} title="Edit Online" class="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-900 hover:text-white text-[11px] font-bold transition disabled:opacity-40">Edit</button>
+                        <button onclick="openAddItemModal('${getItemStockType(it)}', '', '${it.id}')" ${locked ? 'disabled' : ''} title="Duplikat untuk tambah tipe baru" class="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-600 hover:text-white text-[11px] font-bold transition disabled:opacity-40">+ Tipe</button>
+                        ${isNC ? `<button onclick="deleteItemOnline('${it.id}')" ${locked ? 'disabled' : ''} title="Hapus Part" class="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50/60 text-rose-600 hover:bg-rose-600 hover:text-white text-[11px] font-bold transition disabled:opacity-40">Hapus</button>` : ''}
+                      </div>
+                    </td>
+                  ` : ''}
                 </tr>
               `;
             }).join('')}
@@ -2463,24 +2539,44 @@ function renderStok(el) {
         ${filtered.map(it => {
           const isLow = it.stock <= it.minStock;
           return `
-            <div class="bg-white rounded-2xl p-4 border border-slate-200/75 shadow-card flex items-center justify-between gap-3">
-              <div class="min-w-0">
-                <div class="text-[11px] font-bold text-slate-400">${escapeHtml(it.code)} • ${escapeHtml(it.location)}</div>
-                <div class="text-sm font-extrabold text-ink truncate">${escapeHtml(it.name)}</div>
-                <span class="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">${escapeHtml(it.category)}</span>
+            <div class="bg-white rounded-2xl p-4 border border-slate-200/75 shadow-card space-y-2.5">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-[11px] font-bold text-slate-400">${escapeHtml(it.code)} • ${escapeHtml(it.location)}</div>
+                  <div class="text-sm font-extrabold text-ink truncate">${escapeHtml(it.name)}</div>
+                  <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">${escapeHtml(it.category)}</span>
+                    ${it.specType ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200">${escapeHtml(it.specType)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="text-lg font-extrabold tabular-nums ${it.stock === 0 ? 'text-rose-600' : (isLow ? 'text-amber-600' : 'text-ink')}">${it.stock}</div>
+                  <div class="text-[11px] text-slate-500">${escapeHtml(it.unit)}</div>
+                </div>
               </div>
-              <div class="text-right shrink-0">
-                <div class="text-lg font-extrabold tabular-nums ${it.stock === 0 ? 'text-rose-600' : (isLow ? 'text-amber-600' : 'text-ink')}">${it.stock}</div>
-                <div class="text-[11px] text-slate-500">${escapeHtml(it.unit)}</div>
-              </div>
+              ${isAdmin && !locked ? `
+                <div class="flex items-center gap-1.5 pt-2 border-t border-slate-100">
+                  <button onclick="openAddItemModal('${getItemStockType(it)}', '${it.id}')" class="flex-1 py-1.5 rounded-xl border border-slate-200 text-[11px] font-bold text-slate-700 hover:bg-slate-900 hover:text-white transition">Edit</button>
+                  <button onclick="openAddItemModal('${getItemStockType(it)}', '', '${it.id}')" class="flex-1 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 text-[11px] font-bold text-indigo-700">+ Tipe Baru</button>
+                  ${isNC ? `<button onclick="deleteItemOnline('${it.id}')" class="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50/60 text-[11px] font-bold text-rose-600">Hapus</button>` : ''}
+                </div>
+              ` : ''}
             </div>
           `;
         }).join('')}
       </div>
+      `}
     </div>
   `;
 }
 
+window.setStockTypeTab = function(t) {
+  stockTypeTab = t === 'NON_CONSUMABLE' ? 'NON_CONSUMABLE' : 'CONSUMABLE';
+  stockCategory = 'Semua';
+  stockItemFilter = '';
+  stockSearch = '';
+  renderStok(document.getElementById('mainContent'));
+};
 window.setStockSearch = function(v) {
   stockSearch = v;
   renderStok(document.getElementById('mainContent'));
@@ -2490,74 +2586,243 @@ window.setStockSearch = function(v) {
 window.setStockCat = function(c) { stockCategory = c; renderStok(document.getElementById('mainContent')); };
 window.setStockItemFilter = function(id) { stockItemFilter = id; renderStok(document.getElementById('mainContent')); };
 
-window.openAddItemModal = function() {
+window.openAddItemModal = function(presetType, editItemId, duplicateFromId) {
   if (isStockLocked()) {
-    showToast('Sistem stok sedang dikunci (Mode Audit). Tidak dapat menambah barang baru.', 'error');
+    showToast('Sistem stok sedang dikunci (Mode Audit). Tidak dapat menambah atau mengubah item.', 'error');
     return;
   }
-  document.getElementById('actionModalTitle').textContent = 'Tambah Barang Baru';
+  const editing = editItemId ? state.items.find(x => x.id === editItemId) : null;
+  const dup = (!editing && duplicateFromId) ? state.items.find(x => x.id === duplicateFromId) : null;
+  const src = editing || dup || null;
+  const initType = src ? getItemStockType(src) : (presetType === 'NON_CONSUMABLE' ? 'NON_CONSUMABLE' : (stockTypeTab === 'NON_CONSUMABLE' ? 'NON_CONSUMABLE' : 'CONSUMABLE'));
+  const isEdit = !!editing;
+  const isDup = !!dup;
+
+  const autoCode = (t) => {
+    const cnt = state.items.filter(x => getItemStockType(x) === t).length + 1;
+    return (t === 'NON_CONSUMABLE' ? 'NC-' : 'BRG-') + String(cnt).padStart(3, '0');
+  };
+
+  document.getElementById('actionModalTitle').textContent = isEdit
+    ? `Edit ${initType === 'NON_CONSUMABLE' ? 'Part Non-Consumable' : 'Barang'}`
+    : (isDup ? 'Tambah Tipe / Varian Baru' : (initType === 'NON_CONSUMABLE' ? 'Tambah Non-Consumable Part' : 'Tambah Barang Baru'));
+
+  const renderPresetPills = (t) => {
+    const list = t === 'NON_CONSUMABLE' ? NON_CONSUMABLE_PRESET_CATS : CONSUMABLE_PRESET_CATS;
+    return list.map(c => `<button type="button" onclick="document.getElementById('newItemCat').value='${escapeHtml(c)}'" class="px-2.5 py-1 rounded-full text-[10.5px] font-bold border border-slate-200 bg-slate-50 hover:bg-slate-900 hover:text-white transition">${escapeHtml(c)}</button>`).join('');
+  };
+
+  const supplierOptions = (state.suppliers || []).map(s => `<option value="${escapeHtml(s.name)}">`).join('');
+
   document.getElementById('actionModalBody').innerHTML = `
     <form id="addItemForm" class="space-y-3.5">
+      <div class="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+        <button type="button" id="btnTypeCon" class="py-2 rounded-xl text-xs font-extrabold transition ${initType === 'CONSUMABLE' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600'}">Consumable</button>
+        <button type="button" id="btnTypeNC" class="py-2 rounded-xl text-xs font-extrabold transition ${initType === 'NON_CONSUMABLE' ? 'bg-gradient-to-r from-[#FDE8BD] to-[#E5C17B] text-[#10162E] shadow-sm' : 'text-slate-600'}">Non-Consumable Part</button>
+      </div>
+      <input type="hidden" id="newItemStockType" value="${initType}">
+
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">Kode Barang</label>
-          <input id="newItemCode" required value="BRG-${String(state.items.length + 1).padStart(3,'0')}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+          <label class="block text-xs font-bold text-slate-700 mb-1">Kode ${initType === 'NON_CONSUMABLE' ? 'Part' : 'Barang'}</label>
+          <input id="newItemCode" required value="${escapeHtml(isEdit ? editing.code : autoCode(initType))}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-700 mb-1">Kategori</label>
-          <select id="newItemCat" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
-            <option>Chemical</option><option>Filter</option><option>Sparepart</option><option>Material</option><option>Alat Kerja</option>
-          </select>
+          <input id="newItemCat" required list="itemCatDatalist" value="${escapeHtml(src ? src.category : (initType === 'NON_CONSUMABLE' ? 'Bearing' : 'Chemical'))}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+          <datalist id="itemCatDatalist">
+            ${[...NON_CONSUMABLE_PRESET_CATS, ...CONSUMABLE_PRESET_CATS].map(c => `<option value="${escapeHtml(c)}">`).join('')}
+          </datalist>
         </div>
       </div>
-      <div>
-        <label class="block text-xs font-bold text-slate-700 mb-1">Nama Barang</label>
-        <input id="newItemName" required placeholder="Contoh: Kabel Ties 30cm" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+
+      <div id="catPresetPills" class="flex flex-wrap gap-1.5 -mt-1">
+        ${renderPresetPills(initType)}
       </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Nama ${initType === 'NON_CONSUMABLE' ? 'Part' : 'Barang'}</label>
+          <input id="newItemName" required value="${escapeHtml(src ? src.name : '')}" placeholder="${initType === 'NON_CONSUMABLE' ? 'Contoh: Bearing / Kontaktor / MCB' : 'Contoh: Kabel Ties 30cm'}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Tipe / Spesifikasi / Model</label>
+          <input id="newItemSpec" value="${escapeHtml(isEdit ? (editing.specType || '') : '')}" placeholder="${initType === 'NON_CONSUMABLE' ? 'Contoh: 6204-2RS / LC1D09 / 1P 10A' : 'Opsional (mis. 500ml / 20uM)'}" class="w-full px-3 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/30 text-sm outline-none focus:bg-white focus:border-indigo-500">
+        </div>
+      </div>
+
       <div class="grid grid-cols-3 gap-2.5">
         <div>
-          <label class="block text-xs font-bold text-slate-700 mb-1">Stok Awal</label>
-          <input id="newItemStock" type="number" min="0" required value="10" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+          <label class="block text-xs font-bold text-slate-700 mb-1">${isEdit ? 'Stok Saat Ini' : 'Stok Awal'}</label>
+          <input id="newItemStock" type="number" min="0" required value="${isEdit ? editing.stock : (isDup ? 0 : 1)}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-700 mb-1">Min. Stok</label>
-          <input id="newItemMin" type="number" min="0" required value="5" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+          <input id="newItemMin" type="number" min="0" required value="${src ? src.minStock : 2}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-700 mb-1">Satuan</label>
-          <input id="newItemUnit" required value="Pcs" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+          <input id="newItemUnit" required value="${escapeHtml(src ? src.unit : 'Pcs')}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
         </div>
       </div>
-      <div>
-        <label class="block text-xs font-bold text-slate-700 mb-1">Lokasi Rak</label>
-        <input id="newItemLoc" required value="Rak A-1" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Lokasi Rak</label>
+          <input id="newItemLoc" required value="${escapeHtml(src ? src.location : (initType === 'NON_CONSUMABLE' ? 'Rak Sparepart' : 'Rak A-1'))}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Supplier (Opsional)</label>
+          <input id="newItemSupplier" list="itemSupDatalist" value="${escapeHtml(src ? (src.supplier || '') : '')}" placeholder="Pilih / ketik supplier" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none">
+          <datalist id="itemSupDatalist">${supplierOptions}</datalist>
+        </div>
       </div>
+
       <div class="flex justify-end gap-2 pt-2">
         <button type="button" onclick="closeModal('actionModal')" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">Batal</button>
-        <button type="submit" class="px-4 py-2 rounded-xl bg-slate-900 text-xs font-bold text-white">Simpan Barang</button>
+        <button type="submit" id="saveItemSubmitBtn" class="px-4 py-2 rounded-xl bg-slate-900 text-xs font-bold text-white">${isEdit ? 'Simpan & Sync Online' : 'Tambah & Sync Online'}</button>
       </div>
     </form>
   `;
   openModal('actionModal');
-  document.getElementById('addItemForm').addEventListener('submit', (e) => {
+
+  const setModalStockType = (t) => {
+    document.getElementById('newItemStockType').value = t;
+    document.getElementById('btnTypeCon').className = 'py-2 rounded-xl text-xs font-extrabold transition ' + (t === 'CONSUMABLE' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600');
+    document.getElementById('btnTypeNC').className = 'py-2 rounded-xl text-xs font-extrabold transition ' + (t === 'NON_CONSUMABLE' ? 'bg-gradient-to-r from-[#FDE8BD] to-[#E5C17B] text-[#10162E] shadow-sm' : 'text-slate-600');
+    document.getElementById('catPresetPills').innerHTML = renderPresetPills(t);
+    if (!isEdit) {
+      document.getElementById('newItemCode').value = autoCode(t);
+      if (!isDup) {
+        document.getElementById('newItemCat').value = t === 'NON_CONSUMABLE' ? 'Bearing' : 'Chemical';
+      }
+    }
+  };
+  document.getElementById('btnTypeCon').addEventListener('click', () => setModalStockType('CONSUMABLE'));
+  document.getElementById('btnTypeNC').addEventListener('click', () => setModalStockType('NON_CONSUMABLE'));
+
+  if (isDup) {
+    setTimeout(() => { const sp = document.getElementById('newItemSpec'); if (sp) sp.focus(); }, 100);
+  }
+
+  document.getElementById('addItemForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const btn = document.getElementById('saveItemSubmitBtn');
     const item = {
-      id: 'i-' + Date.now(),
+      id: isEdit ? editing.id : ('i-' + Date.now()),
       code: document.getElementById('newItemCode').value.trim(),
       name: document.getElementById('newItemName').value.trim(),
-      category: document.getElementById('newItemCat').value,
-      stock: parseInt(document.getElementById('newItemStock').value, 10) || 0,
-      minStock: parseInt(document.getElementById('newItemMin').value, 10) || 0,
-      unit: document.getElementById('newItemUnit').value.trim(),
-      location: document.getElementById('newItemLoc').value.trim()
+      category: document.getElementById('newItemCat').value.trim() || 'Lainnya',
+      stockType: document.getElementById('newItemStockType').value === 'NON_CONSUMABLE' ? 'NON_CONSUMABLE' : 'CONSUMABLE',
+      specType: document.getElementById('newItemSpec').value.trim(),
+      stock: Number(document.getElementById('newItemStock').value) || 0,
+      minStock: Number(document.getElementById('newItemMin').value) || 0,
+      unit: document.getElementById('newItemUnit').value.trim() || 'Pcs',
+      location: document.getElementById('newItemLoc').value.trim(),
+      supplier: document.getElementById('newItemSupplier').value.trim()
     };
-    state.items.unshift(item);
-    addAudit('ADD_ITEM', `Menambah master barang ${item.code} - ${item.name} (Stok awal: ${item.stock} ${item.unit})`);
+
+    if (isEdit) {
+      const idx = state.items.findIndex(x => x.id === editing.id);
+      if (idx >= 0) state.items[idx] = item;
+    } else {
+      state.items.unshift(item);
+    }
+
+    stockTypeTab = item.stockType;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
+
+    if (hasRemoteAPI()) {
+      if (btn) { btn.disabled = true; btn.textContent = 'Menyinkronkan...'; }
+      setSyncPill('Menyimpan...');
+      try {
+        const res = await apiPost('upsertItem', {
+          item,
+          actorName: currentUser ? currentUser.name : 'Admin',
+          actorRole: currentUser ? currentUser.role : 'ADMIN'
+        });
+        if (res && res.ok) {
+          if (res.syncVersion) window._serverSyncVersion = String(res.syncVersion);
+          setSyncPill('Tersinkron');
+          closeModal('actionModal');
+          showToast((isEdit ? 'Perubahan' : 'Item baru') + ' tersimpan & langsung tersinkron ke database!', 'success');
+          renderShell();
+          return;
+        }
+        // Fallback jika backend Code.gs belum di-redeploy versi baru
+        if (res && String(res.error || '').includes('Action tidak dikenal')) {
+          saveState();
+          closeModal('actionModal');
+          showToast('Tersimpan & disinkronkan (mode kompatibel).', 'success');
+          renderShell();
+          return;
+        }
+        throw new Error((res && res.error) || 'Gagal menyimpan item');
+      } catch (err) {
+        setSyncPill('Offline');
+        showToast('Gagal sync langsung: ' + (err.message || err), 'warning');
+        saveState();
+        closeModal('actionModal');
+        renderShell();
+        return;
+      }
+    }
+
+    addAudit(isEdit ? 'EDIT_ITEM' : 'ADD_ITEM', `${isEdit ? 'Memperbarui' : 'Menambah'} ${item.code} - ${formatItemDisplayName(item)} (Stok: ${item.stock} ${item.unit})`);
     saveState();
     closeModal('actionModal');
-    showToast('Barang baru ditambahkan.', 'success');
+    showToast((isEdit ? 'Item diperbarui.' : 'Item baru ditambahkan.'), 'success');
     renderShell();
   });
+};
+
+window.deleteItemOnline = async function(itemId) {
+  if (isStockLocked()) {
+    showToast('Sistem stok sedang dikunci (Mode Audit). Tidak dapat menghapus item.', 'error');
+    return;
+  }
+  const target = state.items.find(x => x.id === itemId);
+  if (!target) return;
+  if (!confirm(`Hapus "${formatItemDisplayName(target)}" (${target.code}) dari database?\nPerubahan akan langsung tersinkron ke semua perangkat.`)) return;
+
+  state.items = state.items.filter(x => x.id !== itemId);
+  if (stockItemFilter === itemId) stockItemFilter = '';
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (ex) {}
+
+  if (hasRemoteAPI()) {
+    setSyncPill('Menyimpan...');
+    try {
+      const res = await apiPost('deleteItem', {
+        itemId,
+        actorName: currentUser ? currentUser.name : 'Admin',
+        actorRole: currentUser ? currentUser.role : 'ADMIN'
+      });
+      if (res && res.ok) {
+        if (res.syncVersion) window._serverSyncVersion = String(res.syncVersion);
+        setSyncPill('Tersinkron');
+        showToast('Item dihapus & tersinkron ke semua perangkat.', 'info');
+        renderShell();
+        return;
+      }
+      if (res && String(res.error || '').includes('Action tidak dikenal')) {
+        saveState();
+        showToast('Item dihapus & disinkronkan.', 'info');
+        renderShell();
+        return;
+      }
+      throw new Error((res && res.error) || 'Gagal menghapus item');
+    } catch (err) {
+      setSyncPill('Offline');
+      saveState();
+      renderShell();
+      return;
+    }
+  }
+
+  addAudit('DELETE_ITEM', `Menghapus item ${target.code} - ${formatItemDisplayName(target)}`);
+  saveState();
+  showToast('Item dihapus.', 'info');
+  renderShell();
 };
 
 // KARTU BON & AUDIT ARCHIVE VIEW
